@@ -24,16 +24,22 @@ class ApprovalManager:
         self._pending[aid] = record
         self._events[aid] = ev
         await self.bus.emit("approval_requested", approval=record)
+        approved = False
+        timed_out = False
         try:
             await asyncio.wait_for(ev.wait(), timeout=timeout)
-            return self._results.pop(aid, False)
+            approved = self._results.pop(aid, False)
         except asyncio.TimeoutError:
-            return False
+            approved = False
+            timed_out = True
         finally:
             self._pending.pop(aid, None)
             self._events.pop(aid, None)
             self._results.pop(aid, None)
-            await self.bus.emit("approval_resolved", approval_id=aid, timed_out=True)
+            await self.bus.emit(
+                "approval_resolved", approval_id=aid, approved=approved, timed_out=timed_out
+            )
+        return approved
 
     def resolve(self, aid: str, approved: bool) -> bool:
         if aid not in self._pending:

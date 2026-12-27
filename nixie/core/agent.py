@@ -21,6 +21,37 @@ class AgentResult:
     error: str = ""
 
 
+def _compact_tool_output(out: dict, max_chars: int = 16000) -> str:
+    """Serialize a tool result for the LLM, replacing huge base64 blobs with a
+    short placeholder. Sending raw base64 to the model both corrupts it
+    (mid-string truncation) and wastes tokens — the full payload stays
+    available in the tool log / dashboard."""
+    try:
+        s = json.dumps(out, ensure_ascii=False, default=str)
+    except Exception:
+        return str(out)[:max_chars]
+    if len(s) <= max_chars:
+        return s
+
+    def _shrink(obj):
+        if isinstance(obj, dict):
+            return {
+                k: (f"<base64 data: {len(v)} chars, stored on disk>" if isinstance(v, str) and len(v) > 4000 else _shrink(v))
+                for k, v in obj.items()
+            }
+        if isinstance(obj, list):
+            return [_shrink(x) for x in obj]
+        if isinstance(obj, str) and len(obj) > 4000:
+            return f"<long text: {len(obj)} chars, truncated>"
+        return obj
+
+    try:
+        s = json.dumps(_shrink(out), ensure_ascii=False, default=str)
+    except Exception:
+        return str(out)[:max_chars]
+    return s[:max_chars]
+
+
 class BaseAgent:
     def __init__(
         self,
@@ -114,7 +145,7 @@ class BaseAgent:
                         {
                             "role": "tool",
                             "tool_call_id": tc["id"],
-                            "content": json.dumps(out, ensure_ascii=False, default=str)[:16000],
+                            "content": _compact_tool_output(out),
                         }
                     )
                 continue

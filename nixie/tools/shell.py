@@ -6,10 +6,10 @@ Modes (settings.shell_mode):
   always_ask   — every command needs approval
 
 The classifier inspects EVERY sub-command (split on ; && || and newlines),
-strips sudo/env wrappers, looks inside `bash -c \"...\"` quotes, and treats
+strips sudo/env wrappers, looks inside quoted bash -c arguments, and treats
 recursive rm on system roots or root globs as catastrophic — so tricks like
-`cd / && rm -rf /`, `/bin/rm -rf /home`, `rm -rf /*` or `bash -c \"rm -rf /\"`
-are all refused.
+`cd / && rm -rf /`, `/bin/rm -rf /home`, `rm -rf /*` or a quoted
+`bash -c rm -rf /` are all refused.
 """
 from __future__ import annotations
 
@@ -87,8 +87,6 @@ def _rm_catastrophic(segment: str) -> bool:
             target = target.rstrip("/") or "/"
             if target in ("~", "$HOME"):
                 return True
-            if target.startswith(("~/", "$HOME/")) and "r" in flags:
-                return True  # rm -rf ~/  (whole home dir)
             if "r" not in flags:
                 return False
             # glob like /* or /home/* → its base dir decides
@@ -106,7 +104,9 @@ def _segments(command: str) -> list[str]:
     return [p.strip(" \t") for p in parts if p.strip(" \t")]
 
 
-_SH_C_RE = re.compile(r"""\b(?:ba|z|da|k|tc|c)?sh\s+(?:-[a-zA-Z]+\s+)*-c\s+(['\"])(.+?)\1""")
+# _Q = both quote chars a shell -c argument can be wrapped in
+_Q = chr(39) + chr(34)
+_SH_C_RE = re.compile(r"\b(?:ba|z|da|k|tc|c)?sh\s+(?:-[a-zA-Z]+\s+)*-c\s+([" + _Q + r"])(.+?)\1")
 
 
 def _classify_segment(seg: str) -> str:
@@ -115,7 +115,7 @@ def _classify_segment(seg: str) -> str:
     for pat in CATASTROPHIC:
         if re.search(pat, seg):
             return "blocked"
-    # look inside `bash -c "..."` / `sh -c '...'` quotes
+    # look inside quoted bash -c / sh -c arguments
     for m in _SH_C_RE.finditer(seg):
         if _classify_segment(m.group(2)) == "blocked":
             return "blocked"
