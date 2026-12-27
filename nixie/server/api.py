@@ -1,8 +1,21 @@
-"""All REST routes for the Nixie dashboard."""
+"""All REST routes for the Nixie dashboard.
+
+Security model:
+- The server is meant for localhost. A middleware (see server/app.py) rejects
+  requests whose Host header isn't localhost (DNS-rebinding guard) unless a
+  valid token is presented (X-Nixie-Token / ?token=).
+- /api/fs/read and /api/fs/download additionally refuse to serve secret files
+  (.env, SSH keys, *.pem, cloud credentials…) — the agents themselves still
+  have full disk access; only the raw HTTP surface is bounded. The requested
+  path is RESOLVED (../, ./, trailing slashes and symlinks normalized) BEFORE
+  the secret check, so `/home/u/.env/` or `x/../.env` or a symlink that points
+  at a secret cannot dodge the patterns.
+"""
 from __future__ import annotations
 
 import json
 import re
+import sys
 import time
 import uuid
 from pathlib import Path
@@ -12,12 +25,93 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 
 from .. import VERSION
 from ..core.config import cache_dir, load_settings, save_settings, outputs_dir
+from ..core.integrations import (
+    load_integrations,
+    notion_status,
+    save_integrations,
+    set_integration,
+    telegram_approve_chat,
+    telegram_status,
+)
 from ..tools import TOOLS
 from ..tools.media import analyze_image_file, analyze_video_file, has_ffmpeg, speak_text, transcribe_file
 
 router = APIRouter()
 
 MAX_UPLOAD = 60 * 1024 * 1024  # 60 MB
+
+# Files the HTTP layer must never serve, even with a token. (Agents using the
+# fs tools directly are a different story — that is the whole point of Nixie —
+# but the raw HTTP API shouldn't leak credentials to anything that can make a
+# request to it.)
+_SENSITIVE_PATTERNS = [
+    r"(^|/)\.env(\.|$)",
+    r"(^|/)(id_rsa|id_ed25519|id_ecdsa|id_dsa)(\.|$)",
+    r"\.pem$",
+    r"\.key$",
+    r"\.npmrc$",
+    r"\.netrc$",
+    r"\.git-credentials$",
+    r"(^|/)\.aws[/\\]credentials$",
+    r"(^|/)\.docker[/\\]config\.json$",
+    r"(^|/)\.kube[/\\]config$",
+    r"(^|/)\.nixie[/\\]providers\.json$",
+    r"(^|/)\.nixie[/\\]integrations\.json$",
+    r"(^|/)\.nixie[/\\]\.token$",
+    r"credentials\.json$",
+    r"service[-_]?account.*\.json$",
+    # env vars hold API keys — /proc/self/environ must never be served
+    r"(^|/)proc/(self|[0-9]+)/(environ|mem|maps)$",
+    r"(^|/)proc/kcore$",
+    r"(^|/)dev/(mem|kmem)$",
+    # hostnames, users and key comments in .ssh are worth keeping off HTTP too
+    r"(^|/)\.ssh/",
+]
+
+
+def _sensitive_path(path: str) -> bool:
+    p = str(path).replace("\\", "/").lower()
+    return any(re.search(pat, p) for pat in _SENSITIVE_PATTERNS)
+
+
+def _safe_fs_path(path: str):
+    """Normalize a user-supplied path for the fs HTTP endpoints.
+
+    SECURITY: `Path()` and the OS silently normalize `/home/u/.env/`,
+    `/home/u/./.env`, `/home/u/x/../.env` and symlinks — while the RAW string
+    evades the secret-file regexes (the char after `.env` is `/`, not a dot or
+    end-of-string). So we must resolve FIRST and re-check the resolved target:
+    the normalized path, not the raw one, decides whether the file is secret.
+
+    Returns the resolved Path, or raises HTTPException(403/400).
+    """
+    try:
+        p = Path(path).expanduser().resolve(strict=False)
+    except (OSError, RuntimeError, ValueError):
+        raise HTTPException(400, "bad path")
+    # check BOTH the raw spelling and the resolved target — belt and braces
+    if _sensitive_path(str(p)) or _sensitive_path(str(path)):
+        raise HTTPException(403, "refusing to serve secret files (.env, keys, tokens) over HTTP")
+    return p
+
+
+# cached TTS files are only ever served by this exact name shape
+_TTS_NAME_RE = re.compile(r"tts-\w+\.mp3")
+
+
+async def _read_capped(f: UploadFile, cap: int = MAX_UPLOAD) -> bytes:
+    """Stream an upload in 1MB chunks and abort as soon as the cap is exceeded —
+    never load an oversized file into RAM first."""
+    chunks, total = [], 0
+    while True:
+        chunk = await f.read(1024 * 1024)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > cap:
+            raise HTTPException(413, f"'{f.filename}' is larger than the {cap // (1024 * 1024)}MB cap")
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 def _rt(request: Request):
@@ -40,13 +134,14 @@ def _tool_status(rt) -> list[dict]:
         status.append({"name": "browser", "label": "Browser (Chromium)", "ok": False, "detail": "playwright missing"})
     try:
         import mss  # noqa: F401
-
         import os
 
-        status.append({
-            "name": "screen", "label": "Screen", "ok": bool(os.environ.get("DISPLAY") or os.name == "nt"),
-            "detail": "capture + vision" if os.name == "nt" else "needs a display session",
-        })
+        if sys.platform in ("win32", "darwin"):
+            screen_ok, detail = True, "capture + vision"
+        else:
+            screen_ok = bool(os.environ.get("DISPLAY"))
+            detail = "capture + vision" if screen_ok else "needs a display session ($DISPLAY)"
+        status.append({"name": "screen", "label": "Screen", "ok": screen_ok, "detail": detail})
     except Exception:
         status.append({"name": "screen", "label": "Screen", "ok": False, "detail": "mss missing"})
     status.append({"name": "ffmpeg", "label": "ffmpeg", "ok": has_ffmpeg(), "detail": "audio/video processing" if has_ffmpeg() else "optional — install for video audio"})
@@ -68,17 +163,39 @@ def _tool_status(rt) -> list[dict]:
         status.append({"name": "tts", "label": "Voice (TTS)", "ok": True, "detail": "edge-tts"})
     except Exception:
         status.append({"name": "tts", "label": "Voice (TTS)", "ok": False, "detail": "edge-tts missing"})
-    key = rt.providers.default()
-    status.append({
-        "name": "llm", "label": "LLM API", "ok": bool(key),
-        "detail": f"{key.label}" if key else "no provider key set",
-    })
+    try:
+        import webview  # noqa: F401
+
+        status.append({"name": "app", "label": "Desktop app", "ok": True, "detail": "pywebview ready"})
+    except Exception:
+        status.append({"name": "app", "label": "Desktop app", "ok": False, "detail": "pip install pywebview (optional)"})
     return status
 
 
 @router.get("/api/overview")
 async def overview(request: Request):
     rt = _rt(request)
+    # verify the LLM is ACTUALLY reachable — with zero keys and Ollama not
+    # running, the dashboard must say "no API", not "ok"
+    live = await rt.providers.default_alive()
+    tools = _tool_status(rt)
+    tools.append({
+        "name": "llm", "label": "LLM API",
+        "ok": bool(live),
+        "detail": live.label if live else "no provider available (add a key or start Ollama)",
+    })
+    tg = telegram_status()
+    nt = notion_status()
+    tools.append({
+        "name": "telegram", "label": "Telegram",
+        "ok": tg["configured"] and bool(tg["approved_chats"]),
+        "detail": f"{len(tg['approved_chats'])} chat(s) connected" if tg["configured"] else "optional — Settings → Integrations",
+    })
+    tools.append({
+        "name": "notion", "label": "Notion",
+        "ok": nt["configured"],
+        "detail": "connected" if nt["configured"] else "optional — Settings → Integrations",
+    })
     return {
         "version": VERSION,
         "agents": rt.agents.overview(rt.store),
@@ -87,30 +204,35 @@ async def overview(request: Request):
         "tasks": rt.store.task_stats(),
         "events": rt.bus.recent(40),
         "settings": rt.settings,
-        "tools": _tool_status(rt),
+        "tools": tools,
         "feedback": rt.store.list_feedback(20),
         "uptime": getattr(request.app.state, "started_at", None) or time.time(),
+        "session_turns": len(rt.orchestrator.session_turns("manager")),
+        "integrations": {"telegram": tg, "notion": nt},
     }
 
 
 # ------------------------------------------------------------------ chat
 def _classify_upload(filename: str, content_type: str) -> str:
+    """audio BEFORE video: an audio/webm voice note must be treated as audio,
+    not run through cv2.VideoCapture (which fails on pure-audio webm)."""
     ct = (content_type or "").lower()
     name = filename.lower()
     if ct.startswith("image/") or any(name.endswith(e) for e in (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp")):
         return "image"
+    if ct.startswith("audio/") or any(name.endswith(e) for e in (".mp3", ".wav", ".m4a", ".ogg", ".opus", ".flac", ".aac", ".wma")):
+        return "audio"
     if ct.startswith("video/") or any(name.endswith(e) for e in (".mp4", ".mkv", ".mov", ".webm", ".avi")):
         return "video"
-    if ct.startswith("audio/") or any(name.endswith(e) for e in (".mp3", ".wav", ".m4a", ".ogg", ".opus", ".webm", ".flac")):
-        return "audio"
     return "file"
 
 
 @router.post("/api/chat")
 async def chat(
     request: Request,
-    message: str = Form(...),
+    message: str = Form(""),
     agent: str = Form("manager"),
+    voice: bool = Form(False),
     files: list[UploadFile] | None = File(None),
 ):
     rt = _rt(request)
@@ -121,11 +243,9 @@ async def chat(
     uploads_dir = cache_dir() / "uploads"
     uploads_dir.mkdir(parents=True, exist_ok=True)
     for f in files or []:
-        data = await f.read()
-        if len(data) > MAX_UPLOAD:
-            return JSONResponse({"ok": False, "error": f"{f.filename} too large (60MB cap)"}, status_code=413)
+        data = await _read_capped(f)
         safe = re.sub(r"[^\w.\-]", "_", f.filename or "upload")[:120]
-        path = uploads_dir / f"{uuid.uuid4().hex[:8]}-{safe}"
+        path = uploads_dir / f"upload-{uuid.uuid4().hex[:8]}-{safe}"
         path.write_bytes(data)
         kind = _classify_upload(f.filename or "", f.content_type or "")
         try:
@@ -146,12 +266,23 @@ async def chat(
 
     result = await rt.orchestrator.handle(message, agent or "manager", attachments)
     result["attachments"] = [{"name": a["name"], "kind": a["kind"], "summary": a["summary"][:600]} for a in attachments]
+
+    # voice chat: pre-generate the spoken reply so the client can play it instantly
+    if voice and result.get("ok") and result.get("reply"):
+        try:
+            audio = await speak_text(result["reply"], rt.settings)
+            result["audio_url"] = f"/api/tts/file/{audio.name}"
+        except Exception:
+            pass
     return result
 
 
 @router.get("/api/tasks")
-async def tasks(request: Request, limit: int = 50):
-    return {"tasks": _rt(request).store.list_tasks(limit)}
+async def tasks(request: Request, limit: int = 50, agent: str = ""):
+    rows = _rt(request).store.list_tasks(limit)
+    if agent:
+        rows = [r for r in rows if r.get("agent") == agent]
+    return {"tasks": rows}
 
 
 @router.get("/api/task/{task_id}")
@@ -172,9 +303,36 @@ async def task_detail(request: Request, task_id: int):
 @router.post("/api/feedback")
 async def feedback(request: Request, body: dict):
     rt = _rt(request)
-    rt.store.add_feedback(int(body.get("task_id", 0)), int(body.get("rating", 3)), str(body.get("comment", "")))
-    if body.get("comment"):
-        rt.store.add_memory("feedback", str(body["comment"])[:500], key=f"task {body.get('task_id')}", importance=2.5)
+    try:
+        task_id = int(body.get("task_id", 0))
+        rating = int(body.get("rating", 3))
+    except (TypeError, ValueError):
+        raise HTTPException(400, "task_id and rating must be numbers")
+    if task_id <= 0:
+        raise HTTPException(400, "task_id is required")
+    if not 1 <= rating <= 5:
+        raise HTTPException(400, "rating must be 1-5")
+    with rt.store.lock:
+        exists = rt.store.conn.execute("SELECT id FROM tasks WHERE id=?", (task_id,)).fetchone()
+    if not exists:
+        raise HTTPException(404, "no such task")
+    comment = str(body.get("comment", "") or "")
+    rt.store.add_feedback(task_id, rating, comment)
+    if comment:
+        rt.store.add_memory("feedback", comment[:500], key=f"task {task_id}", importance=2.5)
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ session (current memory)
+@router.get("/api/session")
+async def session_turns(request: Request, agent: str = "manager"):
+    rt = _rt(request)
+    return {"agent": agent or "manager", "turns": rt.orchestrator.session_turns(agent or "manager")}
+
+
+@router.delete("/api/session")
+async def session_clear(request: Request, agent: str = ""):
+    _rt(request).orchestrator.clear_session(agent or None)
     return {"ok": True}
 
 
@@ -182,15 +340,13 @@ async def feedback(request: Request, body: dict):
 @router.post("/api/voice/transcribe")
 async def voice_transcribe(request: Request, file: UploadFile = File(...)):
     rt = _rt(request)
-    data = await file.read()
-    if len(data) > MAX_UPLOAD:
-        raise HTTPException(413, "too large")
+    data = await _read_capped(file)
     path = cache_dir() / f"voice-{uuid.uuid4().hex[:8]}-{re.sub(r'[^\w.\-]', '_', file.filename or 'v.webm')}"
     path.write_bytes(data)
     try:
         text = await transcribe_file(path, rt.settings, rt.providers)
     except Exception as e:
-        raise HTTPException(500, str(e)[:300])
+        return JSONResponse({"ok": False, "error": str(e)[:300]}, status_code=500)
     finally:
         path.unlink(missing_ok=True)
     return {"ok": True, "text": text}
@@ -199,9 +355,7 @@ async def voice_transcribe(request: Request, file: UploadFile = File(...)):
 @router.post("/api/media/analyze")
 async def media_analyze(request: Request, file: UploadFile = File(...), question: str = Form("")):
     rt = _rt(request)
-    data = await file.read()
-    if len(data) > MAX_UPLOAD:
-        raise HTTPException(413, "too large")
+    data = await _read_capped(file)
     safe = re.sub(r"[^\w.\-]", "_", file.filename or "upload")[:120]
     path = cache_dir() / f"media-{uuid.uuid4().hex[:8]}-{safe}"
     path.write_bytes(data)
@@ -238,7 +392,7 @@ async def tts(request: Request, body: dict):
 
 @router.get("/api/tts/file/{name}")
 async def tts_file(name: str):
-    if "/" in name or ".." in name or not re.fullmatch(r"tts-[\w]+\.mp3", name):
+    if not _TTS_NAME_RE.fullmatch(name) or "/" in name or ".." in name:
         raise HTTPException(400, "bad filename")
     path = cache_dir() / name
     if not path.is_file():
@@ -295,9 +449,18 @@ async def memory_list(request: Request, q: str = "", kind: str = "", limit: int 
 
 @router.post("/api/memory")
 async def memory_add(request: Request, body: dict):
+    value = str(body.get("value", "") or "").strip()
+    if not value:
+        raise HTTPException(400, "value is required")
+    kind = str(body.get("kind", "fact") or "fact")
+    if kind not in {"preference", "fact", "skill", "feedback"}:
+        raise HTTPException(400, "kind must be preference | fact | skill | feedback")
+    try:
+        importance = float(body.get("importance", 3))
+    except (TypeError, ValueError):
+        raise HTTPException(400, "importance must be a number")
     mem = _rt(request).store.add_memory(
-        str(body.get("kind", "fact")), str(body.get("value", "")), key=str(body.get("key", "")),
-        importance=float(body.get("importance", 3)),
+        kind, value, key=str(body.get("key", "")), importance=importance,
     )
     return {"ok": True, "memory": mem}
 
@@ -414,6 +577,82 @@ async def settings_put(request: Request, body: dict):
     return {"ok": True, "settings": rt.settings}
 
 
+# ------------------------------------------------------------------ integrations
+@router.get("/api/integrations")
+async def integrations_get(request: Request):
+    return {"telegram": telegram_status(), "notion": notion_status()}
+
+
+@router.post("/api/integrations/telegram")
+async def integrations_telegram(request: Request, body: dict):
+    token = str(body.get("bot_token", "") or "").strip()
+    if not token:
+        raise HTTPException(400, "bot_token is required")
+    set_integration("telegram", bot_token=token)
+    # validate it right away
+    def _peek():
+        import urllib.request
+
+        try:
+            with urllib.request.urlopen(
+                f"https://api.telegram.org/bot{token}/getMe", timeout=15
+            ) as r:
+                return json.loads(r.read().decode())
+        except Exception as e:
+            return {"ok": False, "description": str(e)[:200]}
+
+    import asyncio as _a
+
+    res = await _a.to_thread(_peek)
+    if not res.get("ok"):
+        return JSONResponse({"ok": False, "error": f"Telegram ne token reject kiya: {res.get('description', 'unknown')}"}, status_code=400)
+    bot = res.get("result", {})
+    return {"ok": True, "bot": {"username": bot.get("username", ""), "name": bot.get("first_name", "")}}
+
+
+@router.post("/api/integrations/telegram/chats")
+async def integrations_telegram_chats(request: Request, body: dict):
+    chat_id = body.get("chat_id")
+    if chat_id in (None, ""):
+        raise HTTPException(400, "chat_id is required")
+    approve = bool(body.get("approve", True))
+    tg = telegram_approve_chat(chat_id, name=str(body.get("name", "")), approve=approve)
+    # greet the newly approved chat
+    if approve:
+        token = (tg.get("bot_token") or "").strip()
+
+        def _hello():
+            import urllib.parse
+            import urllib.request
+
+            try:
+                data = urllib.parse.urlencode({
+                    "chat_id": chat_id,
+                    "text": "✅ Connected! Ab main tumhari Nixie hun — kuch bhi poochho, ya bolo 'task updates on' (English/Hinglish dono chalega).",
+                }).encode()
+                with urllib.request.urlopen(
+                    f"https://api.telegram.org/bot{token}/sendMessage", data=data, timeout=15
+                ):
+                    pass
+            except Exception:
+                pass
+
+        if token:
+            import asyncio as _a
+
+            await _a.to_thread(_hello)
+    return {"ok": True, "telegram": telegram_status()}
+
+
+@router.post("/api/integrations/notion")
+async def integrations_notion(request: Request, body: dict):
+    token = str(body.get("token", "") or "").strip()
+    if not token:
+        raise HTTPException(400, "token is required")
+    set_integration("notion", token=token)
+    return {"ok": True, "notion": notion_status()}
+
+
 # ------------------------------------------------------------------ approvals
 @router.get("/api/approvals")
 async def approvals_pending(request: Request):
@@ -443,13 +682,16 @@ async def fs_read_route(request: Request, path: str):
     rt = _rt(request)
     from ..tools.fs import fs_read as _fs_read
 
-    res = await _maybe_async(_fs_read, ctx=_file_ctx(rt), path=path, max_bytes=500_000)
+    # resolve + secret-check here (fs_read itself is unguarded by design —
+    # agents may read anything; the HTTP surface may not)
+    p = _safe_fs_path(path)
+    res = await _maybe_async(_fs_read, ctx=_file_ctx(rt), path=str(p), max_bytes=500_000)
     return res
 
 
 @router.get("/api/fs/download")
-async def fs_download(path: str):
-    p = Path(path).expanduser()
+async def fs_download(request: Request, path: str):
+    p = _safe_fs_path(path)
     if not p.is_file():
         raise HTTPException(404, "no such file")
     return FileResponse(p, filename=p.name)
