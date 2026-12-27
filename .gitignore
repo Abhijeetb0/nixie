@@ -1,0 +1,24 @@
+# secrets
+.env
+
+# python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.venv/
+venv/
+
+# nixie local data
+data/
+cache/
+logs/
+outputs/
+*.db
+*.db-journal
+
+# os junk
+.DS_Store
+Thumbs.db
