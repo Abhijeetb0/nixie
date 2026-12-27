@@ -1,6 +1,8 @@
 """Browser tools — Nixie's own Chromium browser, driven by Playwright."""
 from __future__ import annotations
 
+import re
+
 from . import tool
 
 _session = None
@@ -64,8 +66,23 @@ async def _shot_b64(page, quality: int = 65) -> str:
     return base64.b64encode(buf).decode()
 
 
+# tag with at least one class / id / attribute / pseudo-attached part,
+# optionally comma-separated — e.g. "input[type=email]", "a.btn", "div > span"
+_CSS_RE = re.compile(
+    r"^[a-zA-Z][\w-]*(\.[\w-]+|#[\w-]+|\[[^\]]*\]|:[\w()-]+)+"
+    r"(\s*,\s*[a-zA-Z][\w-]*(\.[\w-]+|#[\w-]+|\[[^\]]*\])*)*$"
+)
+
+
 def _looks_like_css(sel: str) -> bool:
-    return sel.startswith(("#", ".", "[", "xpath=", "text=")) or (">" in sel) or (sel and sel[0].islower() and (" " in sel or sel.count(".") > 0))
+    """True only for real selector syntax. Plain multi-word labels like
+    'sign in', 'log in', 'click here' are NOT CSS — they are visible text."""
+    s = sel.strip()
+    if s.startswith(("#", ".", "[", "xpath=", "text=", "//", "@")):
+        return True
+    if ">" in s or "::" in s or " >> " in s:
+        return True
+    return bool(_CSS_RE.match(s))
 
 
 async def _resolve(page, selector: str):

@@ -54,20 +54,49 @@ PROVIDERS_PATH = nixie_home() / "providers.json"
 CUSTOM_AGENTS_PATH = nixie_home() / "agents.json"
 
 # ------------------------------------------------------------------ .env
+def _parse_env_lines(text: str) -> dict:
+    """Tiny KEY=VALUE parser (the fallback when python-dotenv is missing).
+    Handles comments, quotes and export prefixes."""
+    out: dict = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[7:]
+        if "=" not in line:
+            continue
+        k, _, v = line.partition("=")
+        k = k.strip()
+        v = v.strip().strip("'\"")
+        if k:
+            out[k] = v
+    return out
+
+
 def _load_env_file(path: Path) -> None:
     """Load keys from a .env file. Empty values are ignored so a stray
-    .env can never blank out a real key from another file."""
-    try:
-        from dotenv import dotenv_values
+    .env can never blank out a real key from another file. Works with OR
+    without python-dotenv (no silent ImportError swallow — the manual
+    parser is the fallback)."""
+    values: dict = {}
+    if path.is_file():
+        try:
+            text = path.read_text(encoding="utf-8")
+        except Exception:
+            text = ""
+        try:
+            from dotenv import dotenv_values
 
-        for k, v in dotenv_values(path).items():
-            if v is None:
-                continue
-            v = str(v).strip()
-            if v and not os.environ.get(k, "").strip():
-                os.environ[k] = v
-    except Exception:
-        pass
+            values = {k: v for k, v in dotenv_values(path).items()}
+        except Exception:
+            values = _parse_env_lines(text)
+    for k, v in values.items():
+        if v is None:
+            continue
+        v = str(v).strip()
+        if v and not os.environ.get(k, "").strip():
+            os.environ[k] = v
 
 
 for _candidate in (Path.cwd() / ".env", REPO_ROOT / ".env"):

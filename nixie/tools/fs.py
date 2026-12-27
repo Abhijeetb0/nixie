@@ -53,7 +53,8 @@ def fs_list(ctx, path: str = ""):
                 )
             except (PermissionError, OSError):
                 continue
-        return {"ok": True, "path": str(p), "entries": entries}
+        parent = str(p.parent) if p.parent != p else ""
+        return {"ok": True, "path": str(p), "parent": parent, "entries": entries}
     except PermissionError:
         return {"ok": False, "error": f"Permission denied: {p}"}
 
@@ -79,7 +80,10 @@ def fs_read(ctx, path: str, max_bytes: int = 200_000):
             "ok": False,
             "error": "Binary file — use the dashboard file browser to open it, or process it with media tools.",
         }
-    data = p.read_bytes()[: int(max_bytes)]
+    # stream only what we need instead of pulling the whole file into RAM
+    max_bytes = max(1000, min(int(max_bytes), 2_000_000))
+    with open(p, "rb") as f:
+        data = f.read(max_bytes)
     return {"ok": True, "path": str(p), "content": data.decode("utf-8", errors="replace")}
 
 
@@ -120,10 +124,19 @@ def fs_write(ctx, path: str, content: str):
 )
 def fs_find(ctx, pattern: str, root: str = "", limit: int = 50):
     base = Path(root).expanduser() if root else Path.home()
+    base = base.resolve()
     hits = []
     for e in base.rglob(pattern):
-        if any(part.startswith(".") for part in e.parts[:-1]):
+        try:
+            # hidden folders are skipped when they are BELOW the chosen root —
+            # but if the user explicitly rooted the search inside a hidden
+            # dir (e.g. ~/.nixie), its contents must be searchable.
+            rel_parts = e.resolve().relative_to(base).parts[:-1]
+        except ValueError:
             continue
+        if any(part.startswith(".") and part not in (".", "..") for part in rel_parts):
+            if not any(part.startswith(".") for part in base.parts):
+                continue
         hits.append(str(e))
         if len(hits) >= int(limit):
             break

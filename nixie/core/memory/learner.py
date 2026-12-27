@@ -1,6 +1,6 @@
 """The learning loop — how Nixie gets better the more you use it.
 
-1. Fast path: user says "yaad rakh / remember that ..." -> saved instantly.
+1. Fast path: user says 'yaad rakh / remember that ...' -> saved instantly.
 2. Reflection: after each task, a small model extracts durable memories
    (preferences, facts, skills) from the transcript.
 3. Everything learned is injected into every agent's system prompt, and
@@ -18,14 +18,17 @@ EXPLICIT_PATTERNS = re.compile(
     re.IGNORECASE,
 )
 
-REFLECT_SYSTEM = """You are the memory extraction engine of an AI assistant called Nixie.
-Given a short task transcript, extract DURABLE memories about the user — things that will
-still matter next week (preferences, facts about them, their setup, feedback).
-Rules:
-- Output ONLY a JSON array (no prose, no code fences).
-- Each item: {"kind": "preference"|"fact"|"skill", "key": "<short label>", "value": "<one sentence>", "importance": 1-5}
-- Max 4 items. Skip anything that is not durable or not about the user or their machine.
-- If nothing durable, output []"""
+# leading fillers the user may add before the remember-phrase (all optional)
+_LEAD = r"^\s*(?:(?:hey|hi|ok|okay|please|plz|pls|yo|arre|nixie)[,:!\s]+)*"
+# the remember-phrase itself
+_PHRASE = r"(?:remember(?:\s+(?:this|that))?|note that|yaad rakh(?:na)?|yad rakh(?:na)?|keep in mind|nixie remember)"
+# connecting words between the phrase and the actual content
+_CONNECT = r"(?:\s+(?:ki|ke|kei|that|this|to|yeh|ye|hai|these|wo|vo))?"
+
+_STRIP_RE = re.compile(
+    _LEAD + _PHRASE + _CONNECT + r"[:,\s]*",
+    re.IGNORECASE,
+)
 
 
 class Learner:
@@ -40,14 +43,9 @@ class Learner:
         return bool(EXPLICIT_PATTERNS.search(text or ""))
 
     def save_explicit(self, text: str) -> dict:
-        value = re.sub(
-            r"^(nixie[,:\s]*|please\s+)?(please\s+)?(remember (this|that)|note that|yaad rakhna|yaad rakh|keep in mind)([:,\s]*)",
-            "",
-            text,
-            flags=re.IGNORECASE,
-        ).strip()
+        value = _STRIP_RE.sub("", text or "", count=1).strip(" \t\r\n.,;:" + chr(39) + chr(34))
         if not value:
-            value = text.strip()
+            value = (text or "").strip()
         return self.store.add_memory("preference", value[:500], key="user said", importance=3.0)
 
     # ---------------------------------------------------------------- reflection
@@ -119,3 +117,13 @@ class Learner:
         for r in rows[:limit]:
             lines.append(f"- [{r['kind']}] {r['value']}")
         return "\n".join(lines)
+
+
+REFLECT_SYSTEM = """You are the memory extraction engine of an AI assistant called Nixie.
+Given a short task transcript, extract DURABLE memories about the user — things that will
+still matter next week (preferences, facts about them, their setup, feedback).
+Rules:
+- Output ONLY a JSON array (no prose, no code fences) — items look like: [{'kind': 'fact', 'key': 'label', 'value': 'one sentence', 'importance': 2}] but with real JSON double quotes in your output
+- kind must be one of: preference | fact | skill
+- Max 4 items. Skip anything that is not durable or not about the user or their machine.
+- If nothing durable, output []"""
