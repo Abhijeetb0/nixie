@@ -1,0 +1,46 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nixie"
+version = "0.1.0"
+description = "Nixie — a cute multi-agent OS for your laptop. Voice, video, screen, browser, files — with a live dashboard."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+authors = [{ name = "Abhijeet Bharti" }]
+dependencies = [
+    "fastapi>=0.110",
+    "uvicorn[standard]>=0.29",
+    "openai>=1.60",
+    "httpx>=0.27",
+    "pydantic>=2.6",
+    "python-dotenv>=1.0",
+    "rich>=13.7",
+    "playwright>=1.44",
+    "mss>=9.0",
+    "Pillow>=10.3",
+    "opencv-python-headless>=4.9",
+    "beautifulsoup4>=4.12",
+    "lxml>=5.1",
+    "markdownify>=0.13",
+    "edge-tts>=6.1",
+    "psutil>=5.9",
+    "ddgs>=9.0",
+    "yt-dlp>=2024.12.13",
+    "pandas>=2.0",
+    "matplotlib>=3.8",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "pytest-asyncio>=0.23"]
+
+[project.scripts]
+nixie = "nixie.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["nixie*"]
+
+[tool.setuptools.package-data]
+nixie = ["server/static/**/*"]
