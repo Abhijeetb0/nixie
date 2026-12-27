@@ -64,6 +64,19 @@ class ProviderRegistry:
                 return p
         return None
 
+    async def default_alive(self) -> Provider | None:
+        """Like default(), but verifies local providers actually respond —
+        so the dashboard never shows 'API ok' when Ollama isn't even running."""
+        for p in self._providers.values():
+            if not p.has_key:
+                continue
+            if p.is_local:
+                if await p.is_alive():
+                    return p
+            else:
+                return p
+        return None
+
     def all(self) -> list[dict]:
         user_cfgs = _user_providers()
         out = []
@@ -74,6 +87,7 @@ class ProviderRegistry:
                     "label": p.label,
                     "base_url": p.base_url,
                     "has_key": p.has_key,
+                    "is_local": p.is_local,
                     "models": p.models,
                     "custom": name in user_cfgs,
                 }
@@ -90,7 +104,19 @@ class ProviderRegistry:
         }
         PROVIDERS_PATH.write_text(json.dumps(user, indent=2), encoding="utf-8")
         self.reload()
-        return self._providers[name].__dict__ if name in self._providers else {}
+        # NEVER return the Provider object or its __dict__ — that leaks the
+        # live AsyncOpenAI client (with the plaintext api_key inside).
+        if name in self._providers:
+            return {
+                "name": name,
+                "label": self._providers[name].label,
+                "base_url": self._providers[name].base_url,
+                "has_key": self._providers[name].has_key,
+                "is_local": self._providers[name].is_local,
+                "models": self._providers[name].models,
+                "custom": True,
+            }
+        return {}
 
     def remove(self, name: str) -> bool:
         user = _user_providers()

@@ -8,8 +8,25 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from openai import AsyncOpenAI
+
+
+def _is_local_url(url: str) -> bool:
+    """True only for genuinely local hosts (http://localhost:PORT, 127.0.0.1, ::1).
+    A substring check like 'localhost' in url is NOT safe — a remote URL such
+    as https://evil.example/localhost/v1 would match too."""
+    try:
+        host = (urlparse(url).hostname or "").lower()
+    except ValueError:
+        return False
+    if host in ("localhost", "127.0.0.1", "::1", "0.0.0.0"):
+        return True
+    # 127.x.x.x / 10.x / 192.168.x.x private ranges count as local too
+    if host.startswith("127.") or host.startswith("10.") or host.startswith("192.168."):
+        return True
+    return False
 
 
 @dataclass
@@ -47,7 +64,10 @@ class Provider:
         self.label = label
         self.base_url = base_url.rstrip("/")
         self.models = models or []
-        self.has_key = bool(api_key) or "localhost" in self.base_url or "127.0.0.1" in self.base_url
+        self.is_local = _is_local_url(self.base_url)
+        # local servers (Ollama / LM Studio / vLLM) don't need a key — but a
+        # local URL embedded inside a remote host must not count as local.
+        self.has_key = bool(api_key) or self.is_local
         self.client = AsyncOpenAI(
             base_url=self.base_url or None,
             api_key=api_key or "not-set",
@@ -130,3 +150,23 @@ class Provider:
             return True, f"{len(res.data)} models"
         except Exception as e:
             return False, str(e)[:200]
+
+    async def is_alive(self, timeout: float = 1.5) -> bool:
+        """Cheap liveness check (for local servers like Ollama) — does the
+        endpoint answer at all? Never trust this for auth, only for status."""
+        if not self.base_url:
+            return False
+        import httpx
+
+        url = self.base_url.replace("/v1", "").rstrip("/") + "/api/tags"
+        try:
+            async with httpx.AsyncClient(timeout=timeout) as c:
+                r = await c.get(url)
+                return r.status_code < 500
+        except Exception:
+            # fall back to the OpenAI models list (vLLM / LM Studio style)
+            try:
+                ok, _ = await self.ping()
+                return ok
+            except Exception:
+                return False
