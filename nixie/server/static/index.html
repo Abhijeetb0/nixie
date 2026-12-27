@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Nixie — Agent OS</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%2322d3ee'/%3E%3Cstop offset='1' stop-color='%23f472b6'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect x='6' y='12' width='52' height='44' rx='14' fill='%230b1120' stroke='url(%23g)' stroke-width='3'/%3E%3Ccircle cx='22' cy='34' r='5' fill='url(%23g)'/%3E%3Ccircle cx='42' cy='34' r='5' fill='url(%23g)'/%3E%3Cpath d='M24 46q8 6 16 0' stroke='url(%23g)' stroke-width='3' fill='none' stroke-linecap='round'/%3E%3Cpath d='M32 12V4' stroke='url(%23g)' stroke-width='3' stroke-linecap='round'/%3E%3Ccircle cx='32' cy='3' r='3' fill='%23f472b6'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+<div id="app">
+
+  <!-- ══════════ SIDEBAR ══════════ -->
+  <aside id="sidebar">
+    <div class="logo">
+      <svg viewBox="0 0 64 64" width="34" height="34">
+        <defs>
+          <linearGradient id="lg" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0" stop-color="#22d3ee"/><stop offset="1" stop-color="#f472b6"/>
+          </linearGradient>
+        </defs>
+        <rect x="6" y="12" width="52" height="44" rx="14" fill="#0b1120" stroke="url(#lg)" stroke-width="3"/>
+        <circle cx="22" cy="34" r="5" fill="url(#lg)"/>
+        <circle cx="42" cy="34" r="5" fill="url(#lg)"/>
+        <path d="M24 46q8 6 16 0" stroke="url(#lg)" stroke-width="3" fill="none" stroke-linecap="round"/>
+        <path d="M32 12V4" stroke="url(#lg)" stroke-width="3" stroke-linecap="round"/>
+        <circle class="glowdot" cx="32" cy="3" r="3" fill="#f472b6"/>
+      </svg>
+      <div class="wordmark">NIXIE<span class="ver" id="ver-chip">v0.1</span></div>
+    </div>
+
+    <nav id="nav">
+      <button class="nav-btn active" data-tab="dashboard"><span class="ico">🛰</span><span data-i18n="nav.dash">Dashboard</span></button>
+      <button class="nav-btn" data-tab="chat"><span class="ico">💬</span><span data-i18n="nav.chat">Chat</span></button>
+      <button class="nav-btn" data-tab="agents"><span class="ico">🤖</span><span data-i18n="nav.agents">Agents</span></button>
+      <button class="nav-btn" data-tab="memory"><span class="ico">🧠</span><span data-i18n="nav.memory">Memory</span></button>
+      <button class="nav-btn" data-tab="providers"><span class="ico">🔌</span><span data-i18n="nav.providers">Providers</span></button>
+      <button class="nav-btn" data-tab="tools"><span class="ico">🧰</span><span data-i18n="nav.tools">Tools</span></button>
+      <button class="nav-btn" data-tab="settings"><span class="ico">⚙️</span><span data-i18n="nav.settings">Settings</span></button>
+    </nav>
+
+    <div class="side-foot">
+      <button id="lang-toggle" class="pill-btn" title="English ⇄ Hinglish">EN ⇄ हिं</button>
+      <div class="ws-dot-wrap"><span id="ws-dot" class="dot off"></span><span id="ws-label">offline</span></div>
+    </div>
+  </aside>
+
+  <!-- ══════════ MAIN ══════════ -->
+  <main id="main">
+    <header id="topbar">
+      <div><h1 id="tab-title">Dashboard</h1><p id="tab-sub" data-i18n="dash.sub">Live view of your agent crew</p></div>
+      <div class="top-status">
+        <span class="chip mini"><span class="dot on" id="llm-dot"></span><span id="llm-label">API</span></span>
+      </div>
+    </header>
+
+    <div class="tab-scroll">
+
+    <!-- ══════════ DASHBOARD ══════════ -->
+    <section id="tab-dashboard" class="tab active">
+      <div class="dash-wrap">
+        <div class="dash-main">
+          <div class="card graph-card">
+            <div class="card-head"><h2 data-i18n="dash.crew">The Crew</h2><span class="hint" data-i18n="dash.live">live activity</span></div>
+            <div id="agent-graph" class="stage"></div>
+          </div>
+          <div class="stat-chips">
+            <div class="chip"><span data-i18n="dash.tasks">Tasks</span><b id="stat-tasks">0</b></div>
+            <div class="chip"><span data-i18n="dash.mem">Memories</span><b id="stat-mem">0</b></div>
+            <div class="chip"><span data-i18n="dash.active">Active</span><b id="stat-active">—</b></div>
+            <div class="chip"><span data-i18n="dash.up">Uptime</span><b id="stat-up">0:00</b></div>
+          </div>
+        </div>
+        <div class="card feed-card">
+          <div class="card-head"><h2 data-i18n="dash.activity">Activity</h2><button id="feed-clear" class="pill-btn" data-i18n="dash.clear">clear</button></div>
+          <ul id="feed"></ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- ══════════ CHAT ══════════ -->
+    <section id="tab-chat" class="tab">
+      <div class="chat-wrap card">
+        <div class="chat-top">
+          <label class="sel-wrap"><span data-i18n="chat.agent">Agent</span>
+            <select id="chat-agent"><option value="manager">🧚 Auto (Manager)</option></select>
+          </label>
+          <button id="tts-toggle" class="pill-btn on" title="Speak replies">🔊 <span data-i18n="chat.voice">Voice</span></button>
+          <button id="chat-clear" class="pill-btn" data-i18n="chat.clear">Clear</button>
+        </div>
+        <div id="messages"><div class="empty-note" data-i18n="chat.empty">( ◕‿◕ )&nbsp; Kuch bhi poochho — likho, bolo ya file bhejo!</div></div>
+        <div id="live-status" class="live-status hidden"></div>
+        <div id="attach-list"></div>
+        <div class="composer">
+          <button id="btn-attach" title="Attach files">📎</button>
+          <input type="file" id="file-input" multiple accept="audio/*,video/*,image/*" hidden />
+          <textarea id="chat-input" rows="1" data-i18n-ph="chat.placeholder" placeholder="Kuch bhi poochho… (Enter = send, Shift+Enter = new line)"></textarea>
+          <button id="btn-mic" title="Record voice">🎙</button>
+          <button id="btn-send" class="send-btn" title="Send">➤</button>
+        </div>
+        <div class="quick-chips">
+          <button class="qchip" data-q="Look at my screen and tell me what's visible right now" data-i18n="chat.q1">👀 Screen dekho</button>
+          <button class="qchip" data-q="Remember that " data-i18n="chat.q2">🧠 Yaad rakhna…</button>
+          <button class="qchip" data-q="Give me my laptop's system info" data-i18n="chat.q3">💻 System info</button>
+          <button class="qchip" data-q="Research the top 3 AI news from this week with sources" data-i18n="chat.q4">🔍 Research</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ══════════ AGENTS ══════════ -->
+    <section id="tab-agents" class="tab">
+      <div class="tab-pad">
+        <div class="tab-head-row">
+          <p class="muted" data-i18n="agents.sub">Har agent detail me — model badlo, on/off karo, direct baat karo, naye banao</p>
+          <button id="btn-new-agent" class="grad-btn">＋ <span data-i18n="agents.new">New Agent</span></button>
+        </div>
+        <div id="agents-grid" class="agents-grid"></div>
+      </div>
+    </section>
+
+    <!-- ══════════ MEMORY ══════════ -->
+    <section id="tab-memory" class="tab">
+      <div class="tab-pad">
+        <div class="stat-chips" id="mem-chips"></div>
+        <div class="mem-row">
+          <div class="card mem-add">
+            <div class="card-head"><h2 data-i18n="memory.add">Add memory</h2></div>
+            <select id="mem-kind">
+              <option value="preference">❤️ preference</option>
+              <option value="fact">📌 fact</option>
+              <option value="skill">🛠 skill</option>
+            </select>
+            <input id="mem-value" data-i18n-ph="memory.ph" placeholder="e.g. mujhe concise answers pasand hain" />
+            <button id="mem-add-btn" class="grad-btn" data-i18n="memory.save">Save</button>
+          </div>
+          <div class="card mem-list">
+            <div class="card-head">
+              <h2 data-i18n="memory.title">Long-term memory</h2>
+              <input id="mem-search" class="search-input" data-i18n-ph="memory.search" placeholder="Search…" />
+            </div>
+            <ul id="mem-list"></ul>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2 data-i18n="memory.learning">Learning log</h2></div>
+          <ul id="feedback-list" class="mini-list"></ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- ══════════ PROVIDERS ══════════ -->
+    <section id="tab-providers" class="tab">
+      <div class="tab-pad">
+        <div class="tab-head-row">
+          <p class="muted" data-i18n="prov.sub">Koi bhi API — Groq, OpenAI, OpenRouter, Ollama… jo bhi OpenAI-compatible ho</p>
+          <button id="btn-new-provider" class="grad-btn">＋ <span data-i18n="prov.add">Add Provider</span></button>
+        </div>
+        <div id="providers-grid" class="providers-grid"></div>
+      </div>
+    </section>
+
+    <!-- ══════════ TOOLS ══════════ -->
+    <section id="tab-tools" class="tab">
+      <div class="tab-pad">
+        <div id="tool-status" class="tool-status"></div>
+        <div class="tools-grid">
+          <div class="card">
+            <div class="card-head"><h2>🖥️ <span data-i18n="tools.screen">Screen</span></h2><button id="screen-capture" class="pill-btn" data-i18n="tools.capture">Capture</button></div>
+            <img id="screen-img" class="screen-img" alt="screen" hidden />
+            <div class="ask-row">
+              <input id="screen-question" data-i18n-ph="tools.screenq" placeholder="Screen ke baare me kuch poochho…" />
+              <button id="screen-ask-btn" class="send-btn" data-i18n="tools.ask">Ask</button>
+            </div>
+            <div id="screen-answer" class="answer-box" hidden></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>🎬 <span data-i18n="tools.media">Media Lab</span></h2></div>
+            <p class="muted" data-i18n="tools.mediasub">Audio → text, Video → samajh, Image → describe</p>
+            <div class="media-btns">
+              <button class="pill-btn" id="ml-audio">🎙 Audio transcribe</button>
+              <button class="pill-btn" id="ml-video">🎬 Video analyze</button>
+              <button class="pill-btn" id="ml-image">🖼 Image describe</button>
+              <input type="file" id="ml-file" hidden />
+            </div>
+            <div id="media-result" class="answer-box" hidden></div>
+          </div>
+          <div class="card files-card">
+            <div class="card-head"><h2>📂 <span data-i18n="tools.files">Files</span></h2><input id="fs-path" class="search-input mono" placeholder="/home" /></div>
+            <div id="fs-list" class="fs-list"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ══════════ SETTINGS ══════════ -->
+    <section id="tab-settings" class="tab">
+      <div class="tab-pad">
+        <div class="settings-grid">
+          <div class="card">
+            <div class="card-head"><h2 data-i18n="set.general">General</h2></div>
+            <div class="set-row"><label data-i18n="set.lang">Language</label>
+              <select id="set-lang"><option value="en">English</option><option value="hi">Hinglish</option></select></div>
+            <div class="set-row"><label data-i18n="set.reflect">Auto-learn after tasks</label>
+              <input type="checkbox" id="set-reflect" class="switch" /></div>
+            <div class="set-row"><label data-i18n="set.shell">Shell mode</label>
+              <select id="set-shell">
+                <option value="full_auto">Full auto ⚡</option>
+                <option value="smart_gate">Smart gate 🛡</option>
+                <option value="always_ask">Always ask 🔒</option>
+              </select></div>
+            <div class="set-row"><label data-i18n="set.headless">Browser headless</label>
+              <input type="checkbox" id="set-headless" class="switch" /></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2 data-i18n="set.voice">Voice</h2></div>
+            <div class="set-row"><label data-i18n="set.tts">Speak replies</label>
+              <input type="checkbox" id="set-tts" class="switch" /></div>
+            <div class="set-row"><label data-i18n="set.voicev">Voice</label>
+              <select id="set-voice"></select></div>
+            <button id="voice-test" class="pill-btn" data-i18n="set.test">🔊 Test</button>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2 data-i18n="set.models">Model routing</h2></div>
+            <div id="model-bindings"></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2 data-i18n="set.data">Data</h2></div>
+            <p class="muted mono small" id="data-dir"></p>
+            <div class="set-row">
+              <button class="pill-btn" id="export-mem" data-i18n="set.export">Export memory JSON</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    </div>
+  </main>
+</div>
+
+<!-- toasts + modal root -->
+<div id="toasts"></div>
+<div id="modal-root"></div>
+
+<script type="module" src="/static/js/app.js"></script>
+</body>
+</html>
