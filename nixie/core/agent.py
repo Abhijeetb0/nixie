@@ -1,0 +1,129 @@
+"""BaseAgent — every agent is an LLM + tools + memory in a loop.
+
+The loop: chat → tool calls? → execute tools → feed results back → repeat,
+until the model returns a final text (or steps run out).
+"""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from typing import Any
+
+from ..tools import execute, schemas_for
+
+
+@dataclass
+class AgentResult:
+    reply: str
+    tool_calls: list
+    agent: str
+    ok: bool = True
+    error: str = ""
+
+
+class BaseAgent:
+    def __init__(
+        self,
+        key: str,
+        name: str,
+        emoji: str,
+        role: str,
+        system_prompt: str,
+        tools: list,
+        temperature: float = 0.4,
+        max_steps: int = 12,
+        custom: bool = False,
+    ):
+        self.key = key
+        self.name = name
+        self.emoji = emoji
+        self.role = role
+        self.system_prompt = system_prompt
+        self.tools = list(tools)
+        self.temperature = temperature
+        self.max_steps = max_steps
+        self.custom = custom
+
+    # ------------------------------------------------------------- binding
+    def binding(self, ctx) -> tuple:
+        b = (ctx.settings.get("bindings") or {}).get(self.key) or {}
+        provider = ctx.providers.get(b.get("provider") or ctx.settings.get("default_provider", ""))
+        model = b.get("model") or (provider.models[0] if provider and provider.models else None)
+        return provider, model
+
+    # ------------------------------------------------------------- run
+    async def run(self, task: str, ctx) -> AgentResult:
+        await ctx.bus.emit("agent_start", agent=self.key, name=self.name, emoji=self.emoji)
+        provider, model = self.binding(ctx)
+        if not provider or not provider.has_key:
+            err = (
+                "No API provider with a key is configured. "
+                "Add your API key in .env (GROQ_API_KEY=...) or in the dashboard's Providers tab, then retry."
+            )
+            await ctx.bus.emit("agent_done", agent=self.key, ok=False)
+            return AgentResult(reply=err, tool_calls=[], agent=self.key, ok=False, error=err)
+
+        mem_block = ctx.learner.memory_context(task)
+        system = self.system_prompt + (f"\n\n{mem_block}" if mem_block else "")
+        msgs: list[dict] = [
+            {"role": "system", "content": system},
+            {"role": "user", "content": task},
+        ]
+        schemas = schemas_for(self.tools)
+        tool_log: list[dict] = []
+        final = ""
+
+        for _step in range(self.max_steps):
+            try:
+                res = await provider.chat(
+                    msgs, model=model, tools=schemas, temperature=self.temperature
+                )
+            except Exception as e:
+                err = f"LLM call failed: {e}"
+                await ctx.bus.emit("agent_done", agent=self.key, ok=False)
+                return AgentResult(reply=err, tool_calls=tool_log, agent=self.key, ok=False, error=err)
+
+            if res.tool_calls:
+                msgs.append(res.assistant_msg)
+                for tc in res.tool_calls:
+                    try:
+                        args = json.loads(tc.get("arguments") or "{}")
+                        if not isinstance(args, dict):
+                            args = {}
+                    except Exception:
+                        args = {}
+                    await ctx.bus.emit(
+                        "tool_call",
+                        agent=self.key,
+                        tool=tc["name"],
+                        args=json.dumps(args, ensure_ascii=False, default=str)[:300],
+                    )
+                    out = await execute(tc["name"], args, ctx)
+                    ok_flag = bool(out.get("ok"))
+                    tool_log.append({"tool": tc["name"], "args": args, "ok": ok_flag, "result": out})
+                    await ctx.bus.emit(
+                        "tool_result",
+                        agent=self.key,
+                        tool=tc["name"],
+                        ok=ok_flag,
+                        preview=json.dumps(
+                            out.get("result", out.get("error", "")), ensure_ascii=False, default=str
+                        )[:250],
+                    )
+                    msgs.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": tc["id"],
+                            "content": json.dumps(out, ensure_ascii=False, default=str)[:16000],
+                        }
+                    )
+                continue
+
+            final = res.text
+            break
+
+        if not final:
+            final = "I worked on this but ran out of steps before a final answer — ask me to continue."
+        ctx.store.add_interaction(ctx.task_id, self.key, "agent", final[:8000])
+        await ctx.bus.emit("agent_done", agent=self.key, name=self.name)
+        return AgentResult(reply=final, tool_calls=tool_log, agent=self.key)
