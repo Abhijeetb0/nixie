@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import shutil
 import subprocess
+import time
 import uuid
 from pathlib import Path
 
@@ -31,17 +32,25 @@ def _stt_binding(ctx_or_settings_providers):
 
 
 async def _extract_audio_mp3(path: str | Path, max_secs: int = 600) -> Path | None:
-    """Convert any media file's audio track to 16kHz mono mp3 via ffmpeg."""
+    """Convert any media file's audio track to 16kHz mono mp3 via ffmpeg.
+
+    SECURITY: never use a shell here. Filenames are attacker-controlled
+    (uploads!) and a quoted-shell version allowed command injection
+    (x" ; touch ... ; echo ".mp3). create_subprocess_exec passes each
+    argument directly to the OS — no quoting issues possible."""
     if not has_ffmpeg():
         return None
     out = cache_dir() / f"audio-{uuid.uuid4().hex[:8]}.mp3"
-    cmd = (
-        f'ffmpeg -y -i "{Path(path)}" -t {max_secs} -vn -ac 1 -ar 16000 -b:a 48k "{out}"'
-    )
-    proc = await asyncio.create_subprocess_shell(
-        cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-    )
-    await proc.wait()
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "ffmpeg", "-y", "-i", str(Path(path)),
+            "-t", str(int(max_secs)), "-vn", "-ac", "1", "-ar", "16000", "-b:a", "48k",
+            str(out),
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        await proc.wait()
+    except (OSError, FileNotFoundError):
+        return None
     if proc.returncode != 0 or not out.exists() or out.stat().st_size < 100:
         out.unlink(missing_ok=True)
         return None
@@ -163,14 +172,48 @@ async def analyze_video_file(path: str | Path, question: str, settings: dict, pr
 
 
 async def speak_text(text: str, settings: dict) -> Path:
-    """TTS core: edge-tts → mp3 file in cache. Returns path."""
+    """TTS core: edge-tts → mp3 file in cache. Returns path.
+
+    NOTE: edge-tts >= 6.1 Communicate is NOT an async context manager
+    ('object does not support the asynchronous context manager protocol') —
+    construct it and await .save() directly."""
     import edge_tts
 
     voice = settings.get("tts", {}).get("voice", "en-IN-NeerjaNeural")
     out = cache_dir() / f"tts-{uuid.uuid4().hex[:8]}.mp3"
-    async with edge_tts.Communicate(text[:3000], voice) as comm:
-        await comm.save(out)
+    comm = edge_tts.Communicate(text[:3000], voice)
+    await comm.save(out)
+    if not out.exists() or out.stat().st_size < 200:
+        raise RuntimeError("TTS produced no audio (check internet connection — edge-tts is a cloud voice).")
     return out
+
+
+def purge_cache(max_age_hours: float = 24.0, keep_last: int = 8) -> int:
+    """Delete old tts-*.mp3 / audio-*.mp3 / upload-* files from the cache so
+    they don't accumulate forever. Keeps the most recent `keep_last` of each.
+    Returns number of files deleted."""
+    root = cache_dir()
+    now = time.time()
+    deleted = 0
+    try:
+        groups: dict[str, list[Path]] = {}
+        for f in root.iterdir():
+            if not f.is_file():
+                continue
+            if f.name.startswith(("tts-", "audio-", "upload-")):
+                groups.setdefault(f.name.split("-")[0], []).append(f)
+        for prefix, files in groups.items():
+            files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+            for f in files[keep_last:]:
+                try:
+                    if now - f.stat().st_mtime > max_age_hours * 3600:
+                        f.unlink(missing_ok=True)
+                        deleted += 1
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    return deleted
 
 
 # ---------------------------------------------------------------- agent tools
@@ -219,8 +262,7 @@ async def media_video_analyze(ctx, path: str, question: str = ""):
             "path": {"type": "string"},
             "question": {"type": "string", "description": "Optional question; default = describe"},
         },
-        "required": ["path"],
-    },
+        "required": ["path"]},
 )
 async def media_image_analyze(ctx, path: str, question: str = ""):
     try:
