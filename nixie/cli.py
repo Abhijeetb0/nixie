@@ -1,23 +1,29 @@
-"""Nixie CLI — `nixie start | chat | doctor | agents | config`."""
+"""Nixie CLI — `nixie start | app | chat | doctor | agents | config`."""
 from __future__ import annotations
 
 import argparse
 import asyncio
-import os
 import sys
 
 from . import VERSION
 from .core.config import DEFAULT_PORT, load_settings
 
 
+def _print_header(url: str, app_mode: bool = False):
+    mode = "desktop app" if app_mode else "dashboard"
+    print(
+        f"\n  ✨ Nixie v{VERSION} — {mode}: {url}  (Ctrl+C to stop)\n"
+        f"  💬 terminal chat: nixie chat   |   health: nixie doctor\n"
+    )
+
+
 def _cmd_start(args):
     import threading
-    import time as _t
     import webbrowser
 
     import uvicorn
 
-    from .server.app import create_app
+    from .server.app import create_app, get_or_create_token
 
     app = create_app()
     host = args.host
@@ -25,13 +31,75 @@ def _cmd_start(args):
     url = f"http://{'127.0.0.1' if host in ('0.0.0.0', '') else host}:{port}"
     if not args.no_browser:
         threading.Timer(1.4, lambda: webbrowser.open(url)).start()
-    print(
-        f"\n  ✨ Nixie v{VERSION} — dashboard: {url}  (Ctrl+C to stop)\n"
-        f"  💬 terminal chat: nixie chat   |   health: nixie doctor\n"
-    )
+    _print_header(url)
+    if host not in ("127.0.0.1", "localhost"):
+        token = get_or_create_token()
+        print(f"  🔑 remote access ON — share this link: {url}/?token={token}\n")
     try:
         uvicorn.run(app, host=host, port=port, log_level="warning")
     except KeyboardInterrupt:
+        print("\nbye bye~ 👋")
+
+
+def _cmd_app(args):
+    """Launch Nixie as a desktop app window (pywebview). Falls back to the
+    browser if pywebview isn't installed."""
+    import threading
+    import time
+    from pathlib import Path
+
+    import uvicorn
+
+    from .server.app import create_app
+
+    app = create_app()
+    host, port = "127.0.0.1", args.port
+    url = f"http://{host}:{port}"
+    config = uvicorn.Config(app, host=host, port=port, log_level="warning")
+    server = uvicorn.Server(config)
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    for _ in range(100):
+        if server.started:
+            break
+        time.sleep(0.1)
+    _print_header(url, app_mode=True)
+
+    try:
+        import webview  # pywebview
+
+        icon = None
+        icons_dir = Path(__file__).parent / "assets" / "icons"
+        if sys.platform == "win32" and (icons_dir / "nixie-icon.ico").is_file():
+            icon = str(icons_dir / "nixie-icon.ico")
+        elif (icons_dir / "nixie-icon.png").is_file():
+            icon = str(icons_dir / "nixie-icon.png")
+
+        webview.create_window(
+            f"Nixie — Agent OS (v{VERSION})",
+            url,
+            width=1440,
+            height=900,
+            min_size=(980, 640),
+            icon=icon,
+            background_color="#070b12",
+        )
+        webview.start()  # blocks until the window closes
+        server.should_exit = True
+        print("\napp band ho gaya — bye bye~ 👋")
+    except ImportError:
+        print("  ℹ️  pywebview nahi mila — browser me khol raha hun.")
+        print("     Desktop app ke liye: pip install pywebview")
+        import webbrowser
+
+        webbrowser.open(url)
+        try:
+            while thread.is_alive():
+                thread.join(3600)
+        except KeyboardInterrupt:
+            pass
+    except KeyboardInterrupt:
+        server.should_exit = True
         print("\nbye bye~ 👋")
 
 
@@ -119,6 +187,7 @@ def _cmd_doctor(args):
         ("uvicorn", "pip install uvicorn"),
         ("openai", "pip install openai"),
         ("httpx", "pip install httpx"),
+        ("multipart", "pip install python-multipart"),  # FastAPI Form/UploadFile needs it
         ("bs4", "pip install beautifulsoup4 lxml markdownify"),
         ("playwright", "pip install playwright && playwright install chromium"),
         ("mss", "pip install mss"),
@@ -130,8 +199,23 @@ def _cmd_doctor(args):
         ("yt_dlp", "pip install yt-dlp (optional, downloads)"),
         ("pandas", "pip install pandas (analyst agent)"),
         ("matplotlib", "pip install matplotlib (analyst agent)"),
+        ("webview", "pip install pywebview (optional, desktop app)"),
     ]
     for name, hint in mods:
+        if name == "multipart":
+            try:
+                import python_multipart  # noqa: F401
+
+                check("python-multipart", True)
+            except ImportError:
+                # fastapi re-exports it; try the way fastapi actually uses it
+                try:
+                    from multipart.multipart import parse_options_header  # noqa: F401
+
+                    check("python-multipart", True)
+                except ImportError:
+                    check("python-multipart", False, hint)
+            continue
         try:
             __import__(name)
             check(name, True)
@@ -179,16 +263,34 @@ def _cmd_doctor(args):
         except Exception as e:
             print(f"\r  ❌ Groq API: {e}"[:80])
 
+    # server import (catches missing deps like python-multipart)
+    try:
+        from .server.app import create_app  # noqa: F401
+
+        check("server imports", True)
+    except Exception as e:
+        check("server imports", False, f"{type(e).__name__}: {e}")
+
     print(f"  💾 data dir: {nixie_home()}")
-    check("database writable", Path(DB_PATH).parent.exists() or Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True) is None)
-    print("\n  " + ("🎉 All good! Run: nixie start" if ok_all else "⚠️  kuch cheezein missing hain — upar ke hints follow karo"))
+    # database writability — actually WRITE, then clean up
+    try:
+        Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
+        from .core.memory.store import Store
+
+        probe = Store(DB_PATH)
+        probe.conn.execute("SELECT 1")
+        probe.close()
+        check("database writable", True)
+    except Exception as e:
+        check("database writable", False, str(e)[:80])
+    print("\n  " + ("🎉 All good! Run: nixie app  (ya: nixie start)" if ok_all else "⚠️  kuch cheezein missing hain — upar ke hints follow karo"))
     sys.exit(0 if ok_all else 1)
 
 
 def _cmd_agents(args):
     from .agents.registry import AgentRegistry
-    from .core.memory.store import Store
     from .core.config import DB_PATH
+    from .core.memory.store import Store
 
     reg = AgentRegistry()
     store = Store(DB_PATH)
@@ -221,11 +323,15 @@ def main(argv=None):
     parser.add_argument("--version", action="version", version=f"nixie {VERSION}")
     sub = parser.add_subparsers(dest="cmd")
 
-    p_start = sub.add_parser("start", help="launch the dashboard server")
+    p_start = sub.add_parser("start", help="launch the dashboard server (browser)")
     p_start.add_argument("--host", default="127.0.0.1")
     p_start.add_argument("--port", type=int, default=DEFAULT_PORT)
     p_start.add_argument("--no-browser", action="store_true")
     p_start.set_defaults(func=_cmd_start)
+
+    p_app = sub.add_parser("app", help="launch Nixie as a desktop app window")
+    p_app.add_argument("--port", type=int, default=DEFAULT_PORT)
+    p_app.set_defaults(func=_cmd_app)
 
     p_chat = sub.add_parser("chat", help="terminal chat with the crew")
     p_chat.add_argument("--agent", default="manager")

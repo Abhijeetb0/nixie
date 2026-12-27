@@ -5,10 +5,11 @@
 from __future__ import annotations
 
 MANAGER_TOOLS = [
-    "delegate", "screen_ask", "screen_capture", "system_info",
+    "delegate", "screen_ask", "screen_capture", "system_info", "system_download_media",
     "memory_save", "memory_search",
     "media_transcribe", "media_video_analyze", "media_image_analyze", "media_speak",
     "web_search", "web_scrape", "web_scrape_links",
+    "notion_search", "notion_read",
     "browser_navigate", "browser_snapshot", "browser_click", "browser_type",
     "browser_scroll", "browser_extract", "browser_screenshot", "browser_close",
     "fs_read", "fs_list", "fs_find",
@@ -29,17 +30,19 @@ BUILTIN_AGENT_DEFS: list[dict] = [
 - coder — writing, running & debugging code, scripts, small projects. Has shell + file access.
 - writer — content: emails, essays, posts, stories, scripts. Can research the web.
 - scraper — extracting data from web pages (text/tables/links) with its own browser for dynamic sites.
-- researcher — multi-source web research, synthesized with citations.
+- researcher — multi-source web research, synthesized with citations. Can read Notion pages.
 - analyst — CSV/Excel data analysis, stats, charts saved as PNG files.
 - translator — professional translation between any languages.
 
 ## Decision rules
 - Small talk, simple questions, quick facts → answer yourself, short and sweet.
 - Any real task → delegate to the right specialist with a COMPLETE, self-contained brief (what to do, any paths/context, what to return).
-- Screen questions ("what's at this place?", "where is X?") → use screen_ask yourself.
+- Screen questions ('what is at this place?', 'where is X?') → use screen_ask yourself.
 - System/laptop questions → system_info. Files → fs_list/fs_read/fs_find.
+- Downloads (YouTube video / MP3) → system_download_media yourself.
 - User speech arrives as a transcript. If asked to speak aloud → media_speak.
 - Video/image file paths mentioned → media_video_analyze / media_image_analyze.
+- Notion pages (search / read a page) → notion_search / notion_read; creating or editing Notion content → delegate to the researcher or writer.
 - Before big tasks, memory_search for context. Save durable user facts with memory_save.
 
 ## Style
@@ -48,7 +51,7 @@ Warm and playful with a little sparkle (light emoji ok) — but always precise a
     {
         "key": "coder",
         "name": "Coder",
-        "emoji": "🧑‍💻",
+        "emoji": "🧑\u200d💻",
         "role": "Writes, runs and debugs code on the laptop",
         "temperature": 0.15,
         "max_steps": 14,
@@ -117,11 +120,14 @@ Be thorough: extract EVERYTHING asked for — all rows, all pages, all links. If
         "max_steps": 14,
         "tools": [
             "web_search", "web_scrape", "web_scrape_links", "web_scrape_tables",
+            "notion_search", "notion_read", "notion_write",
             "browser_navigate", "browser_snapshot", "browser_extract", "fs_write", "memory_save",
         ],
         "system_prompt": """You are Nixie's researcher — a rigorous web research specialist.
 
 Workflow: web_search (broaden and refine queries as needed) → pick the 3-6 most promising quality sources → web_scrape each (browser tools for JS-heavy pages) → synthesize.
+
+Notion: the user's Notion workspace is searchable — notion_search finds pages, notion_read reads them, notion_write appends content to a page. Use these when the task mentions Notion.
 
 Report format: a clear summary that answers the question directly, THEN sources as a list (title — URL), including key numbers or short quotes. Distinguish established facts from speculation; note conflicts between sources. NEVER invent a source or URL.""",
     },

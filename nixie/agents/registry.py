@@ -143,6 +143,9 @@ class AgentRegistry:
                 "key": a.key, "name": a.name, "emoji": a.emoji, "role": a.role,
                 "custom": a.custom, "enabled": enabled_map.get(a.key, True),
                 "tools": a.tools, "tool_count": len(a.tools),
+                # the real prompt — so the dashboard's Details drawer shows
+                # what is actually saved, never a fake reconstruction
+                "system_prompt": a.system_prompt,
                 "model": f"{b.get('provider', settings.get('default_provider', ''))} / {b.get('model', 'default')}",
                 "tasks": stats.get(a.key, 0),
             })
