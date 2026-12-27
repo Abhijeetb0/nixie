@@ -120,7 +120,7 @@ class Orchestrator:
             self.learner.save_explicit(message)
             notes.append("[Nixie saved this to long-term memory ✦]")
         for a in attachments or []:
-            notes.append(f"[User attached {a['kind']} '{a['name}']\n{a['summary']}")
+            notes.append(f"[User attached {a['kind']} '{a['name']}']\n{a['summary']}")
         if notes:
             composed = message + "\n\n" + "\n".join(notes)
         session_block = self._session_context(agent_key)

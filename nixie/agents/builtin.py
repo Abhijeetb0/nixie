@@ -51,7 +51,7 @@ Warm and playful with a little sparkle (light emoji ok) — but always precise a
     {
         "key": "coder",
         "name": "Coder",
-        "emoji": "🧑\u200d💻",
+        "emoji": "🧑‍💻",
         "role": "Writes, runs and debugs code on the laptop",
         "temperature": 0.15,
         "max_steps": 14,
