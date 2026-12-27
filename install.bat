@@ -1,8 +1,8 @@
 @echo off
-REM ════════════════════════════════════════════════════════════
+REM ═══════════════════════════════════════════════════════════
 REM  Nixie installer - Windows
 REM  Usage: double-click install.bat  (ya cmd me chalao)
-REM ════════════════════════════════════════════════════════════
+REM ═══════════════════════════════════════════════════════════
 setlocal enabledelayedexpansion
 title Nixie Installer
 
@@ -12,7 +12,7 @@ echo    N I X I E   -   installer  (Windows)
 echo   =====================================
 echo.
 
-REM ── python check ──────────────────────────────────
+REM ── python check ───────────────────────────────────────────
 where py >nul 2>nul
 if %errorlevel% neq 0 (
     where python >nul 2>nul
@@ -31,7 +31,7 @@ if %errorlevel% neq 0 (
 echo [OK] Python found:
 %PYCMD% --version
 
-REM ── venv + deps ───────────────────────────────────
+REM ── venv + deps ───────────────────────────────────────────────
 if not exist .venv (
     echo [...] virtual environment bana raha hun...
     %PYCMD% -m venv .venv
@@ -45,12 +45,12 @@ pip install -r requirements.txt --quiet
 pip install -e . --quiet
 echo [OK] dependencies ready
 
-REM ── chromium ──────────────────────────────────────────
+REM ── chromium ────────────────────────────────────────────────
 echo [...] Chromium browser download ho raha hai...
 python -m playwright install chromium
 echo [OK] browser ready
 
-REM ── .env + API key ────────────────────────────────────
+REM ── .env + API key ─────────────────────────────────────────────
 if not exist .env (
     copy .env.example .env >nul
     echo [OK] .env banaya
@@ -79,7 +79,7 @@ powershell -NoProfile -Command ^
   "foreach ($t in $targets) { $s = $ws.CreateShortcut($t); $s.TargetPath = $repo + '\.venv\Scripts\pythonw.exe'; $s.Arguments = '-m nixie app'; $s.WorkingDirectory = $repo; $s.IconLocation = $repo + '\nixie\assets\icons\nixie-icon.ico'; $s.Description = 'Nixie - Agent OS'; $s.Save() }"
 echo [OK] shortcuts ready - Desktop pe "Nixie" milegi (icon ke saath)
 
-REM ── health check ───────────────────────────────────
+REM ── health check ──────────────────────────────────────────────
 echo.
 call nixie doctor
 

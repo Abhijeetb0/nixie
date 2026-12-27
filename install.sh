@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
-# ════════════════════════════════════════════════════════════
+# ═══════════════════════════════════════════════════════════
 #  Nixie installer — Linux / macOS
 #  Usage:  bash install.sh
-# ════════════════════════════════════════════════════════════
+# ═══════════════════════════════════════════════════════════
 set -e
 
 BOLD='\033[1m'; CYAN='\033[36m'; GREEN='\033[32m'; YELLOW='\033[33m'; RED='\033[31m'; NC='\033[0m'
 
 echo -e "${CYAN}"
-echo "  ╭─────────────────────────────────────╮"
+echo "  ╭──────────────────────────────────────╮"
 echo "  │  ◕   ◕   NIXIE  installer   ◕   ◕  │"
-echo "  ╰──┬╱╲┬───────────────────────────────╯"
+echo "  ╰──┬╱╲┬──────────────────────────────╯"
 echo -e "${NC}"
 
 need() { command -v "$1" >/dev/null 2>&1; }
 
-# ── 1. python check ─────────────────────────────────────
+# ── 1. python check ──────────────────────────────────────────
 if ! need python3; then
     echo -e "${RED}✗ python3 nahi mila.${NC}"
     echo "  Ubuntu/Debian : sudo apt install python3 python3-venv python3-pip"
@@ -31,7 +31,7 @@ if [ "$PYV" -lt 310 ]; then
 fi
 echo -e "${GREEN}✓${NC} $(python3 --version)"
 
-# ── 2. venv + deps ──────────────────────────────────
+# ── 2. venv + deps ───────────────────────────────────────────
 if [ ! -d .venv ]; then
     echo -e "${CYAN}→ virtual environment bana raha hun…${NC}"
     if ! python3 -m venv .venv 2>/dev/null; then
@@ -48,12 +48,12 @@ pip install -r requirements.txt --quiet
 pip install -e . --quiet
 echo -e "${GREEN}✓ dependencies ready${NC}"
 
-# ── 3. chromium (Nixie ka apna browser) ────────────────
+# ── 3. chromium (Nixie ka apna browser) ─────────────────────
 echo -e "${CYAN}→ Chromium browser download ho raha hai…${NC}"
 python -m playwright install chromium
 echo -e "${GREEN}✓ browser ready${NC}"
 
-# ── 3b. desktop app engine (pywebview) ───────────────────
+# ── 3b. desktop app engine (pywebview) ─────────────────────
 if python -c "import webview" 2>/dev/null; then
     echo -e "${GREEN}✓ desktop app engine ready (pywebview)${NC}"
 else
@@ -66,7 +66,7 @@ else
     echo "  (Nixie phir bhi browser me chalegi: nixie start)"
 fi
 
-# ── 4. .env + API key ───────────────────────────────
+# ── 4. .env + API key ─────────────────────────────────────────
 if [ ! -f .env ]; then
     cp .env.example .env
     echo -e "${GREEN}✓${NC} .env banaya (examples se)"
@@ -101,7 +101,7 @@ PYEOF
     fi
 fi
 
-# ── 5. desktop shortcut (app icon ke saath) ────────────
+# ── 5. desktop shortcut (app icon ke saath) ─────────────────
 REPO_DIR="$(cd "$(dirname "$0")" && pwd)"
 ICON="$REPO_DIR/nixie/assets/icons/nixie-icon.png"
 if [ "$(uname)" = "Darwin" ]; then
@@ -151,7 +151,7 @@ DESKTOP
     echo -e "${GREEN}✓ app icon install: applications menu me 'Nixie'${NC}"
 fi
 
-# ── 6. health check ──────────────────────────────────
+# ── 6. health check ───────────────────────────────────────────
 echo ""
 nixie doctor || true
 
