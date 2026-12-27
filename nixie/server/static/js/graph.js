@@ -1,4 +1,6 @@
 // Agent network graph — manager at center, crew on a ring, live edges
+import { esc } from "./api.js";
+
 const NS = "http://www.w3.org/2000/svg";
 let nodeEls = {};
 let edgeEls = {};
@@ -55,12 +57,13 @@ export function renderGraph(container, agents, onNodeClick) {
     const p = pos[a.key] || { x: W / 2, y: H / 2 };
     const node = document.createElement("div");
     node.className = `a-node${a.key === "manager" ? " manager" : ""}${a.enabled ? "" : " disabled"}`;
+    node.dataset.key = a.key;
     node.style.left = `${(p.x / W) * 100}%`;
     node.style.top = `${(p.y / H) * 100}%`;
     node.innerHTML = `
       <div class="a-avatar">${a.emoji || "🤖"}</div>
-      <div class="a-name">${a.name.replace(" (Manager)", "")}</div>
-      <div class="a-status">${a.enabled ? "idle" : "off"}</div>`;
+      <div class="a-name">${esc(a.name.replace(" (Manager)", ""))}</div>
+      <div class="a-status" data-role="${esc(a.role || "")}">${a.enabled ? "idle" : "off"}</div>`;
     node.addEventListener("click", () => onNodeClick && onNodeClick(a.key));
     container.appendChild(node);
     nodeEls[a.key] = node;
@@ -72,7 +75,10 @@ export function setBusy(key, busy, label) {
   if (node) {
     node.classList.toggle("busy", !!busy);
     const st = node.querySelector(".a-status");
-    if (st) st.textContent = busy ? (label || "working…") : "idle";
+    if (st) {
+      st.textContent = busy ? (label || "working…") : "idle";
+      st.title = busy ? (label || "working…") : (st.dataset.role || "");
+    }
   }
   const edge = edgeEls[key];
   if (edge && key !== "manager") edge.classList.toggle("active", !!busy);
@@ -84,4 +90,8 @@ export function pulse(key) {
   const av = node.querySelector(".a-avatar");
   av.style.transform = "scale(1.25)";
   setTimeout(() => { av.style.transform = ""; }, 220);
+}
+
+export function getNode(key) {
+  return nodeEls[key];
 }

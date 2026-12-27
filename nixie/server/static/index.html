@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Nixie — Agent OS</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%2322d3ee'/%3E%3Cstop offset='1' stop-color='%23f472b6'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect x='6' y='12' width='52' height='44' rx='14' fill='%230b1120' stroke='url(%23g)' stroke-width='3'/%3E%3Ccircle cx='22' cy='34' r='5' fill='url(%23g)'/%3E%3Ccircle cx='42' cy='34' r='5' fill='url(%23g)'/%3E%3Cpath d='M24 46q8 6 16 0' stroke='url(%23g)' stroke-width='3' fill='none' stroke-linecap='round'/%3E%3Cpath d='M32 12V4' stroke='url(%23g)' stroke-width='3' stroke-linecap='round'/%3E%3Ccircle cx='32' cy='3' r='3' fill='%23f472b6'/%3E%3C/svg%3E" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%2322d3ee'/%3E%3Cstop offset='1' stop-color='%23f472b6'/%3E%3C/defs%3E%3Crect x='6' y='12' width='52' height='44' rx='14' fill='%230b1120' stroke='url(%23g)' stroke-width='3'/%3E%3Ccircle cx='22' cy='34' r='5' fill='url(%23g)'/%3E%3Ccircle cx='42' cy='34' r='5' fill='url(%23g)'/%3E%3Cpath d='M24 46q8 6 16 0' stroke='url(%23g)' stroke-width='3' fill='none' stroke-linecap='round'/%3E%3Cpath d='M32 12V4' stroke='url(%23g)' stroke-width='3' stroke-linecap='round'/%3E%3Ccircle cx='32' cy='3' r='3' fill='%23f472b6'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
@@ -33,6 +33,7 @@
       <button class="nav-btn active" data-tab="dashboard"><span class="ico">🛰</span><span data-i18n="nav.dash">Dashboard</span></button>
       <button class="nav-btn" data-tab="chat"><span class="ico">💬</span><span data-i18n="nav.chat">Chat</span></button>
       <button class="nav-btn" data-tab="agents"><span class="ico">🤖</span><span data-i18n="nav.agents">Agents</span></button>
+      <button class="nav-btn" data-tab="requests"><span class="ico">📋</span><span data-i18n="nav.requests">Requests</span></button>
       <button class="nav-btn" data-tab="memory"><span class="ico">🧠</span><span data-i18n="nav.memory">Memory</span></button>
       <button class="nav-btn" data-tab="providers"><span class="ico">🔌</span><span data-i18n="nav.providers">Providers</span></button>
       <button class="nav-btn" data-tab="tools"><span class="ico">🧰</span><span data-i18n="nav.tools">Tools</span></button>
@@ -51,6 +52,7 @@
       <div><h1 id="tab-title">Dashboard</h1><p id="tab-sub" data-i18n="dash.sub">Live view of your agent crew</p></div>
       <div class="top-status">
         <span class="chip mini"><span class="dot on" id="llm-dot"></span><span id="llm-label">API</span></span>
+        <span class="chip mini hidden" id="wake-chip"><span class="dot warn"></span><span>🎤 listening</span></span>
       </div>
     </header>
 
@@ -85,6 +87,7 @@
           <label class="sel-wrap"><span data-i18n="chat.agent">Agent</span>
             <select id="chat-agent"><option value="manager">🧚 Auto (Manager)</option></select>
           </label>
+          <button id="wake-toggle" class="pill-btn" title="Wake word: Hey Nixie / Hello Nixie">🎤 <span data-i18n="chat.wake">Hey Nixie</span></button>
           <button id="tts-toggle" class="pill-btn on" title="Speak replies">🔊 <span data-i18n="chat.voice">Voice</span></button>
           <button id="chat-clear" class="pill-btn" data-i18n="chat.clear">Clear</button>
         </div>
@@ -118,6 +121,18 @@
       </div>
     </section>
 
+    <!-- ══════════ REQUESTS ══════════ -->
+    <section id="tab-requests" class="tab">
+      <div class="tab-pad">
+        <div class="tab-head-row">
+          <p class="muted" data-i18n="req.sub">Every request the crew has handled — click one for the full story</p>
+          <button id="req-refresh" class="pill-btn">⟳</button>
+        </div>
+        <div class="filter-chips" id="req-filters"></div>
+        <div id="req-list" class="req-list"></div>
+      </div>
+    </section>
+
     <!-- ══════════ MEMORY ══════════ -->
     <section id="tab-memory" class="tab">
       <div class="tab-pad">
@@ -140,6 +155,13 @@
             </div>
             <ul id="mem-list"></ul>
           </div>
+        </div>
+        <div class="card session-card">
+          <div class="card-head">
+            <h2>💬 <span data-i18n="memory.session">Current session (this conversation)</span></h2>
+            <button id="session-clear" class="pill-btn" data-i18n="memory.clearSession">Clear session</button>
+          </div>
+          <ul id="session-list" class="mini-list"></ul>
         </div>
         <div class="card">
           <div class="card-head"><h2 data-i18n="memory.learning">Learning log</h2></div>
@@ -217,11 +239,31 @@
               <input type="checkbox" id="set-tts" class="switch" /></div>
             <div class="set-row"><label data-i18n="set.voicev">Voice</label>
               <select id="set-voice"></select></div>
+            <div class="set-row"><label data-i18n="chat.wake">Wake word (Hey Nixie)</label>
+              <input type="checkbox" id="set-wake" class="switch" /></div>
             <button id="voice-test" class="pill-btn" data-i18n="set.test">🔊 Test</button>
           </div>
           <div class="card">
             <div class="card-head"><h2 data-i18n="set.models">Model routing</h2></div>
             <div id="model-bindings"></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2 data-i18n="set.integrations">Integrations</h2></div>
+            <div class="int-block">
+              <h3>✈️ Telegram</h3>
+              <p class="muted small">@BotFather se bot banao → token paste karo → apne phone se bot ko <b>/start</b> bhejo → neeche approve karo. Phir Nixie Telegram pe updates degi aur wahan chat bhi kar sakte ho (Hinglish chalega).</p>
+              <div class="set-row"><label>Bot token</label>
+                <input id="tg-token" type="password" class="search-input mono" style="min-width:0" placeholder="123456:ABC-…" /></div>
+              <button id="tg-save" class="pill-btn">Save token</button>
+              <div id="tg-chats"></div>
+            </div>
+            <div class="int-block">
+              <h3>📓 Notion</h3>
+              <p class="muted small">notion.so/my-integrations se internal token lo, jo pages chahiye unhe integration se Connect karo (page "…" menu → Connections), token paste karo. Phir "notion search/read/write" karwa sakte ho.</p>
+              <div class="set-row"><label>Internal token</label>
+                <input id="notion-token" type="password" class="search-input mono" style="min-width:0" placeholder="ntn_…" /></div>
+              <button id="notion-save" class="pill-btn">Save token</button>
+            </div>
           </div>
           <div class="card">
             <div class="card-head"><h2 data-i18n="set.data">Data</h2></div>

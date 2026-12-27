@@ -1,6 +1,22 @@
-// tiny fetch helper + toasts
+// tiny fetch helper + toasts + token handling
+// If the dashboard was opened with ?token=... (remote access), remember it
+// and attach it to every request + the WebSocket.
+const urlToken = new URLSearchParams(location.search).get("token");
+if (urlToken) localStorage.setItem("nixie-token", urlToken);
+
+export function authToken() {
+  return localStorage.getItem("nixie-token") || "";
+}
+
 export async function api(path, opts = {}) {
-  const res = await fetch(path, opts);
+  const headers = new Headers(opts.headers || {});
+  const tok = authToken();
+  if (tok && !path.startsWith("/api/tts/file/")) headers.set("X-Nixie-Token", tok);
+  const sep = path.includes("?") ? "&" : "?";
+  const res = await fetch(tok && !path.startsWith("/api/tts/file/") ? `${path}${sep}token=${encodeURIComponent(tok)}` : path, {
+    ...opts,
+    headers,
+  });
   const ct = res.headers.get("content-type") || "";
   const data = ct.includes("json") ? await res.json() : await res.text();
   if (!res.ok) {

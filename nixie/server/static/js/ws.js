@@ -1,4 +1,6 @@
 // WebSocket client with auto-reconnect
+// wss:// when the dashboard is served over HTTPS (reverse proxy), and the
+// access token is appended when present (remote access).
 const handlers = new Map();
 let ws = null;
 
@@ -16,7 +18,10 @@ function dispatch(event) {
 
 export function connect(statusCb) {
   const open = () => {
-    ws = new WebSocket(`ws://${location.host}/ws`);
+    const proto = location.protocol === "https:" ? "wss" : "ws";
+    const tok = localStorage.getItem("nixie-token") || "";
+    const qs = tok ? `?token=${encodeURIComponent(tok)}` : "";
+    ws = new WebSocket(`${proto}://${location.host}/ws${qs}`);
     ws.onopen = () => statusCb(true);
     ws.onmessage = (m) => {
       try { dispatch(JSON.parse(m.data)); } catch (_) { /* ignore */ }
