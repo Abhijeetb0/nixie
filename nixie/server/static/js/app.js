@@ -4,16 +4,22 @@ import { on, connect } from "./ws.js";
 import { applyI18n, setLang, t } from "./i18n.js";
 import { renderGraph, setBusy, pulse } from "./graph.js";
 import { initChat } from "./chat.js";
-import { renderAgents, renderMemory, renderFeedback, renderProviders, renderToolStatus, initToolsPanel, renderSettings } from "./panels.js";
+import { initVoice, voiceSupported } from "./voice.js";
+import {
+  renderAgents, renderMemory, renderFeedback, renderProviders, renderToolStatus,
+  renderRequests, renderSession, renderSettings, initToolsPanel,
+} from "./panels.js";
 
 let OVERVIEW = null;
-const startedAt = Date.now();
+let serverStartedAt = null;
+const busyAgents = new Set();
 
 // ────────────────── tabs
 const TITLES = {
   dashboard: ["Dashboard", "dash.sub"],
   chat: ["Chat", "chat.sub"],
   agents: ["Agents", "agents.sub"],
+  requests: ["Requests", "req.sub"],
   memory: ["Memory", "memory.sub"],
   providers: ["Providers", "prov.sub"],
   tools: ["Tools", "tools.sub"],
@@ -27,12 +33,13 @@ document.querySelectorAll(".nav-btn").forEach((btn) => {
 function activateTab(name) {
   document.querySelectorAll(".nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
   document.querySelectorAll(".tab").forEach((s) => s.classList.toggle("active", s.id === `tab-${name}`));
-  document.querySelectorAll(".nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
   const [title, subKey] = TITLES[name] || [name, ""];
   document.getElementById("tab-title").textContent = title;
   document.getElementById("tab-sub").textContent = t(subKey);
   document.getElementById("tab-sub").dataset.i18n = subKey;
   localStorage.setItem("nixie-tab", name);
+  if (name === "requests") renderRequests();
+  if (name === "memory") renderSession();
 }
 
 // ────────────────── language toggle
@@ -51,8 +58,10 @@ function currentTab() {
 // ────────────────── boot
 async function boot() {
   applyI18n();
+
   const chatApi = initChat(() => {});
   initToolsPanel();
+  initVoiceUI(chatApi);
 
   await loadOverview();
 
@@ -69,42 +78,64 @@ async function boot() {
   });
 
   on("*", (e) => addFeed(e));
+
+  // live agent status — track busy per agent, only clear the one that's done
   on("agent_start", (e) => {
+    busyAgents.add(e.agent);
     setBusy(e.agent, true, "…");
-    setActiveAgent(e.agent);
-    const chip = document.getElementById("stat-active");
-    const a = OVERVIEW?.agents.find((x) => x.key === e.agent);
-    if (chip && a) chip.textContent = a.emoji + " " + a.name.replace(" (Manager)", "");
+    updateActiveChip();
   });
   on("agent_done", (e) => {
+    busyAgents.delete(e.agent);
     setBusy(e.agent, false);
-    setActiveAgent(null);
+    updateActiveChip();
   });
-  on("tool_call", (e) => pulse(e.agent));
+  on("tool_call", (e) => {
+    pulse(e.agent);
+    if (busyAgents.has(e.agent)) setBusy(e.agent, true, e.tool || "…");
+  });
   on("task_done", (e) => {
     if (OVERVIEW) {
       OVERVIEW.tasks.total = (OVERVIEW.tasks.total || 0) + 1;
       document.getElementById("stat-tasks").textContent = OVERVIEW.tasks.total;
     }
+    renderSession();
+    // refresh the open requests tab so the new task appears
+    if (currentTab() === "requests") renderRequests();
   });
   on("memories_learned", () => {
     loadOverview(false);
   });
 
-  // graph node click → agents tab
+  // graph node click → that agent's card
   renderGraphAndBind();
 
   // restore tab
   activateTab(localStorage.getItem("nixie-tab") || "dashboard");
 
-  // uptime timer
+  // requests refresh button
+  document.getElementById("req-refresh")?.addEventListener("click", () => renderRequests());
+
+  // uptime timer — based on SERVER start time, not browser load
   setInterval(() => {
     const up = document.getElementById("stat-up");
-    if (up) {
-      const s = Math.floor((Date.now() - startedAt) / 1000);
-      up.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+    if (up && serverStartedAt) {
+      const s = Math.max(0, Math.floor((Date.now() - serverStartedAt) / 1000));
+      const h = Math.floor(s / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      const sec = s % 60;
+      up.textContent = h > 0
+        ? `${h}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`
+        : `${m}:${String(sec).padStart(2, "0")}`;
     }
   }, 1000);
+
+  // session clear
+  document.getElementById("session-clear")?.addEventListener("click", async () => {
+    await api("/api/session", { method: "DELETE" });
+    renderSession();
+    toast("💬 session memory saaf");
+  });
 
   // feed clear
   document.getElementById("feed-clear").addEventListener("click", () => {
@@ -112,11 +143,51 @@ async function boot() {
   });
 }
 
+function updateActiveChip() {
+  const chip = document.getElementById("stat-active");
+  if (!chip) return;
+  if (!busyAgents.size) {
+    chip.textContent = "—";
+    return;
+  }
+  const a = OVERVIEW?.agents.find((x) => busyAgents.has(x.key));
+  if (a) chip.textContent = a.emoji + " " + a.name.replace(" (Manager)", "");
+}
+
+// ────────────────── voice wake UI
+function initVoiceUI(chatApi) {
+  const btn = document.getElementById("wake-toggle");
+  if (!btn) return;
+  if (!voiceSupported()) {
+    btn.title = "Wake word needs Chrome/Edge (or the desktop app)";
+    btn.addEventListener("click", () => toast("🎤 Wake word ke liye Chrome/Edge ya Nixie app use karo", "err"));
+    return;
+  }
+  const voice = initVoice({
+    onVoiceMessage: (text) => {
+      // jump to the chat tab so the user sees the exchange
+      document.querySelector('.nav-btn[data-tab="chat"]')?.click();
+      return chatApi.sendVoice(text);
+    },
+    onStateChange: (s) => {
+      btn.classList.toggle("on", s !== "off");
+    },
+  });
+  btn.addEventListener("click", () => {
+    voice.toggle();
+    localStorage.setItem("nixie-wake", voice.enabled ? "on" : "off");
+    const chk = document.getElementById("set-wake");
+    if (chk) chk.checked = voice.enabled;
+  });
+  window.__nixieVoice = voice;
+}
+
 async function loadOverview(renderFeed = true) {
   try {
     OVERVIEW = await api("/api/overview");
-    const { agents, providers, memory, tasks, settings, tools, feedback } = OVERVIEW;
+    const { agents, providers, memory, tasks, settings, tools, feedback, uptime } = OVERVIEW;
     document.getElementById("ver-chip").textContent = "v" + OVERVIEW.version;
+    if (uptime) serverStartedAt = uptime * 1000;
 
     // stats
     document.getElementById("stat-tasks").textContent = tasks.total || 0;
@@ -137,7 +208,7 @@ async function loadOverview(renderFeed = true) {
     // panels
     const allToolsRes = await api("/api/agents");
     renderAgents(agents, allToolsRes.tools, providers, {
-      reload: () => loadOverview(),
+      reload: () => loadOverview(false),
       chatWith: (key) => {
         document.querySelector('.nav-btn[data-tab="chat"]').click();
         const sel = document.getElementById("chat-agent");
@@ -146,10 +217,17 @@ async function loadOverview(renderFeed = true) {
     });
     renderMemory((await api("/api/memory")).memories, memory);
     renderFeedback(feedback || []);
-    renderProviders(providers, () => loadOverview());
+    renderProviders(providers, () => loadOverview(false));
     renderToolStatus(tools);
-    renderSettings(settings, providers, agents);
+    renderSettings(settings, providers, agents, {
+      onTtsChange: (on) => chatApi.setTts(on),
+      onWakeChange: (on) => {
+        if (on && window.__nixieVoice && !window.__nixieVoice.enabled) window.__nixieVoice.toggle();
+        if (!on && window.__nixieVoice && window.__nixieVoice.enabled) window.__nixieVoice.toggle();
+      },
+    });
     fillAgentSelect();
+    updateActiveChip();
 
     if (renderFeed) {
       const feed = document.getElementById("feed");
@@ -164,10 +242,14 @@ async function loadOverview(renderFeed = true) {
 function renderGraphAndBind() {
   const container = document.getElementById("agent-graph");
   renderGraph(container, OVERVIEW?.agents || [], (key) => {
+    // open the Agents tab and scroll to THAT agent's card
     document.querySelector('.nav-btn[data-tab="agents"]').click();
-    const card = [...document.querySelectorAll("#agents-grid .card")].find(() => true);
-    if (card) card.scrollIntoView({ behavior: "smooth" });
-    // could scroll to specific agent card in future
+    const card = [...document.querySelectorAll("#agents-grid .agent-card")].find((c) => c.dataset.key === key);
+    if (card) {
+      card.scrollIntoView({ behavior: "smooth", block: "center" });
+      card.style.borderColor = "var(--cyan)";
+      setTimeout(() => { card.style.borderColor = ""; }, 1600);
+    }
   });
 }
 
@@ -179,12 +261,6 @@ function fillAgentSelect() {
       .map((a) => `<option value="${a.key}">${a.emoji} ${esc(a.name)}</option>`).join("");
   sel.value = cur;
   if (!sel.value) sel.value = "manager";
-}
-
-function setActiveAgent(key) {
-  document.querySelectorAll(".a-node").forEach((n) => n.classList.remove("busy"));
-  document.querySelectorAll(".edge").forEach((e) => e.classList.remove("active"));
-  if (key) setBusy(key, true, "…");
 }
 
 // ────────────────── activity feed

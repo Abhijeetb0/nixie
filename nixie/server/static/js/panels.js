@@ -1,4 +1,4 @@
-// Panels: agents, memory, providers, tools, settings
+// Panels: agents, memory, requests, providers, tools, settings, integrations
 import { api, toast, esc } from "./api.js";
 import { t } from "./i18n.js";
 
@@ -21,16 +21,17 @@ export function renderAgents(agents, allTools, providers, callbacks) {
   agents.forEach((a) => {
     const card = document.createElement("div");
     card.className = "card agent-card";
+    card.dataset.key = a.key;
     const binding = a.model || "- / -";
     const [prov, model] = binding.includes("/") ? binding.split(" / ") : [binding, ""];
 
     const provOptions = providers
-      .map((p) => `<option value="${p.name}" ${p.name === prov.trim() ? "selected" : ""}>${p.label}</option>`)
+      .map((p) => `<option value="${esc(p.name)}" ${p.name === prov.trim() ? "selected" : ""}>${esc(p.label)}</option>`)
       .join("");
 
     card.innerHTML = `
       <div class="ac-head">
-        <div class="ac-emoji">${a.emoji}</div>
+        <div class="ac-emoji">${esc(a.emoji || "🤖")}</div>
         <div class="ac-title">
           <h3>${esc(a.name)} ${a.custom ? '<span class="hint">' + t("agents.custom") + "</span>" : ""}</h3>
           <p>${esc(a.role || "")}</p>
@@ -46,7 +47,7 @@ export function renderAgents(agents, allTools, providers, callbacks) {
         <input class="agent-model search-input mono" style="flex:1;min-width:110px" value="${esc((model || "").trim())}" placeholder="model id" />
         <button class="pill-btn save-bind">💾</button>
       </div>
-      <div class="tools-line">${a.tools.slice(0, 12).map((x) => `<span class="t-chip">${x}</span>`).join("")}${a.tools.length > 12 ? `<span class="t-chip">+${a.tools.length - 12}</span>` : ""}</div>
+      <div class="tools-line">${a.tools.slice(0, 12).map((x) => `<span class="t-chip">${esc(x)}</span>`).join("")}${a.tools.length > 12 ? `<span class="t-chip">+${a.tools.length - 12}</span>` : ""}</div>
       <div class="ac-actions" style="display:flex;gap:8px;margin-top:auto">
         <button class="pill-btn chat-btn">💬 ${t("agents.chat")}</button>
         <button class="pill-btn details-btn">▾ ${t("agents.details")}</button>
@@ -79,9 +80,9 @@ export function renderAgents(agents, allTools, providers, callbacks) {
     // chat with this agent
     card.querySelector(".chat-btn").addEventListener("click", () => callbacks.chatWith(a.key));
 
-    // details drawer
+    // details drawer — shows the REAL system prompt from the API
     const det = card.querySelector(".details-btn");
-    det.addEventListener("click", async () => {
+    det.addEventListener("click", () => {
       let body = card.querySelector(".ac-detail");
       if (body) { body.remove(); det.textContent = "▾ " + t("agents.details"); return; }
       det.textContent = "▴ " + t("agents.details");
@@ -89,22 +90,23 @@ export function renderAgents(agents, allTools, providers, callbacks) {
       body.className = "ac-detail";
       body.innerHTML = `
         <label class="muted" style="font-size:11px">SYSTEM PROMPT</label>
-        <textarea class="ac-prompt" rows="6" ${a.custom ? "" : "disabled"}>${""}</textarea>
-        ${a.custom ? '<button class="pill-btn save-prompt">💾 ' + t("agents.save") + "</button>" : "<p class='muted small'>Built-in agents ke prompt code me hain — custom agent banao toh edit kar sakte ho.</p>"}`;
+        <textarea class="ac-prompt" rows="7" ${a.custom ? "" : "disabled"}>${esc(a.system_prompt || "")}</textarea>
+        ${a.custom
+          ? '<button class="pill-btn save-prompt">💾 ' + t("agents.save") + "</button>"
+          : "<p class='muted small'>Built-in agents ke prompt code me hain — custom agent banao toh edit kar sakte ho.</p>"}`;
       card.appendChild(body);
-      const ta = body.querySelector("textarea");
-      ta.value = a._prompt || "loading…";
-      if (!a._prompt) {
-        const full = await api("/api/agents");
-        // fetch prompt via overview trick: we didn't expose prompt; show role instead
-        ta.value = `# ${a.name}\n${a.role}\n\n(tools: ${a.tools.join(", ")})`;
-      }
       body.querySelector(".save-prompt")?.addEventListener("click", async () => {
-        await api(`/api/agents/${a.key}`, {
-          method: "PATCH", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ system_prompt: ta.value }),
-        });
-        toast("💾 saved");
+        const val = body.querySelector("textarea").value;
+        try {
+          await api(`/api/agents/${a.key}`, {
+            method: "PATCH", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ system_prompt: val }),
+          });
+          // keep this card's data in sync — otherwise re-opening the drawer
+          // re-renders the STALE pre-edit prompt and the save looks undone
+          a.system_prompt = val;
+          toast("💾 saved");
+        } catch (e) { toast(e.message, "err"); }
       });
     });
 
@@ -133,11 +135,11 @@ function newAgentModal(allTools, providers, reload) {
         <textarea id="na-prompt" placeholder="You are a specialist who…"></textarea>
         <label>Model (provider + model id)</label>
         <div style="display:flex;gap:8px">
-          <select id="na-prov" style="flex:1">${providers.map((p) => `<option value="${p.name}">${p.label}</option>`).join("")}</select>
+          <select id="na-prov" style="flex:1">${providers.map((p) => `<option value="${esc(p.name)}">${esc(p.label)}</option>`).join("")}</select>
           <input id="na-model" class="mono" style="flex:1" placeholder="llama-3.3-70b-versatile" />
         </div>
         <label>Tools</label>
-        <div class="checks">${allTools.filter((x) => x !== "delegate").map((x) => `<label><input type="checkbox" value="${x}"> ${x}</label>`).join("")}</div>
+        <div class="checks">${allTools.filter((x) => x !== "delegate").map((x) => `<label><input type="checkbox" value="${esc(x)}"> ${esc(x)}</label>`).join("")}</div>
         <div class="m-actions">
           <button class="pill-btn" id="na-cancel">${t("agents.cancel")}</button>
           <button class="grad-btn" id="na-save">${t("agents.save")}</button>
@@ -168,26 +170,97 @@ function newAgentModal(allTools, providers, reload) {
   };
 }
 
+// ═══════════════════════ REQUESTS ═══════════════════════
+let reqFilter = "";
+
+export async function renderRequests(agentFilter = reqFilter) {
+  reqFilter = agentFilter;
+  const wrap = document.getElementById("req-list");
+  const filtersEl = document.getElementById("req-filters");
+  if (!wrap) return;
+  let tasks = [];
+  try {
+    tasks = (await api(`/api/tasks?limit=100${agentFilter ? `&agent=${encodeURIComponent(agentFilter)}` : ""}`)).tasks;
+  } catch (e) {
+    wrap.innerHTML = `<p class="muted">⚠️ ${esc(e.message)}</p>`;
+    return;
+  }
+
+  // agent filter chips
+  const agentKeys = [...new Set(tasks.map((x) => x.agent))];
+  filtersEl.innerHTML =
+    `<button class="qchip ${!agentFilter ? "active" : ""}" data-f="">${t("req.all")}</button>` +
+    agentKeys.map((k) => `<button class="qchip ${k === agentFilter ? "active" : ""}" data-f="${esc(k)}">${esc(k)}</button>`).join("");
+  filtersEl.querySelectorAll("button").forEach((b) => {
+    b.onclick = () => renderRequests(b.dataset.f);
+  });
+
+  wrap.innerHTML = tasks.length ? "" : `<p class="muted">— abhi tak koi request nahi —</p>`;
+  tasks.forEach((task) => {
+    const item = document.createElement("div");
+    item.className = "req-item";
+    item.dataset.id = task.id;
+    const status = task.status === "done" ? "✅" : task.status === "running" ? "⏳" : "⚠️";
+    const time = (task.ts || "").replace("T", " ").slice(0, 16);
+    item.innerHTML = `
+      <div class="req-row">
+        <span class="req-status">${status}</span>
+        <div class="req-main">
+          <div class="req-title">${esc(task.title || "(untitled)")}</div>
+          <div class="req-meta">
+            <span class="t-chip">${esc(task.agent)}</span>
+            <span class="muted small">#${task.id}</span>
+            <span class="muted small">${esc(time)}</span>
+            <span class="muted small">${esc(task.status)}</span>
+          </div>
+        </div>
+        <button class="pill-btn req-open-btn">${t("req.open")} ▾</button>
+      </div>
+      <div class="req-detail" hidden></div>`;
+    item.querySelector(".req-open-btn").addEventListener("click", async () => {
+      const detail = item.querySelector(".req-detail");
+      if (!detail.hidden) { detail.hidden = true; return; }
+      detail.hidden = false;
+      if (detail.dataset.loaded) return;
+      detail.innerHTML = `<p class="muted">…</p>`;
+      try {
+        const full = await api(`/api/task/${task.id}`);
+        detail.dataset.loaded = "1";
+        const tools = (full.tool_calls || [])
+          .map((tc) => `<span class="t-chip ${tc.ok === 1 || tc.ok === true ? "" : "bad"}">${tc.ok === 1 || tc.ok === true ? "🔧" : "❌"} ${esc(tc.tool)}${tc.agent ? " · " + esc(tc.agent) : ""}</span>`)
+          .join(" ") || '<span class="muted small">no tools</span>';
+        detail.innerHTML = `
+          <div class="req-tools">${tools}</div>
+          <div class="req-reply">${esc((full.reply || "").slice(0, 2500))}</div>`;
+      } catch (e) {
+        detail.innerHTML = `<p class="muted">⚠️ ${esc(e.message)}</p>`;
+      }
+    });
+    wrap.appendChild(item);
+  });
+}
+
 // ═══════════════════════ MEMORY ═══════════════════════
 export function renderMemory(memories, stats) {
   const chips = document.getElementById("mem-chips");
   chips.innerHTML = `<div class="chip"><span>total</span><b>${stats.total || 0}</b></div>` +
     Object.entries(stats).filter(([k]) => k !== "total").map(
-      ([k, v]) => `<div class="chip"><span>${k}</span><b>${v}</b></div>`
+      ([k, v]) => `<div class="chip"><span>${esc(k)}</span><b>${v}</b></div>`
     ).join("");
 
   const list = document.getElementById("mem-list");
-  list.innerHTML = memories.length ? "" : `<li class="muted" style="border:none">— ${t("chat.empty").slice(0, 0) || "empty"} —</li>`;
+  list.innerHTML = memories.length ? "" : `<li class="muted" style="border:none">— empty —</li>`;
   memories.forEach((m) => {
     const li = document.createElement("li");
     li.innerHTML = `
-      <span class="kind-badge kind-${m.kind}">${m.kind}</span>
+      <span class="kind-badge kind-${esc(m.kind)}">${esc(m.kind)}</span>
       <span class="val">${esc(m.value)}${m.key ? ` <span class="muted small">· ${esc(m.key)}</span>` : ""}</span>
       <span class="imp">★${Number(m.importance).toFixed(1)}</span>
       <button title="delete">✕</button>`;
     li.querySelector("button").onclick = async () => {
       await api(`/api/memory/${m.id}`, { method: "DELETE" });
       li.remove();
+      refreshMemoryStats(); // counters must stay in sync
     };
     list.appendChild(li);
   });
@@ -195,21 +268,57 @@ export function renderMemory(memories, stats) {
   const search = document.getElementById("mem-search");
   search.oninput = debounce(async () => {
     const res = await api(`/api/memory?q=${encodeURIComponent(search.value)}`);
-    renderMemory(res.memories, stats);
+    renderMemory(res.memories, (await api("/api/overview")).memory); // fresh stats, not stale
   }, 300);
 
   const addBtn = document.getElementById("mem-add-btn");
   addBtn.onclick = async () => {
     const value = document.getElementById("mem-value").value.trim();
     if (!value) return;
-    await api("/api/memory", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ kind: document.getElementById("mem-kind").value, value, importance: 3 }),
-    });
-    document.getElementById("mem-value").value = "";
-    toast("🧠 saved");
-    window.__nixieReload?.();
+    try {
+      await api("/api/memory", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ kind: document.getElementById("mem-kind").value, value, importance: 3 }),
+      });
+      document.getElementById("mem-value").value = "";
+      toast("🧠 saved");
+      window.__nixieReload?.();
+    } catch (e) { toast(e.message, "err"); }
   };
+}
+
+function refreshMemoryStats() {
+  api("/api/overview").then((o) => {
+    const chips = document.getElementById("mem-chips");
+    if (!chips) return;
+    const stats = o.memory || {};
+    chips.innerHTML = `<div class="chip"><span>total</span><b>${stats.total || 0}</b></div>` +
+      Object.entries(stats).filter(([k]) => k !== "total").map(
+        ([k, v]) => `<div class="chip"><span>${esc(k)}</span><b>${v}</b></div>`
+      ).join("");
+    const statMem = document.getElementById("stat-mem");
+    if (statMem) statMem.textContent = stats.total || 0;
+  }).catch(() => {});
+}
+
+export function renderSession() {
+  const list = document.getElementById("session-list");
+  if (!list) return;
+  api("/api/session").then((res) => {
+    const turns = res.turns || [];
+    if (!turns.length) {
+      list.innerHTML = `<li class="muted">${t("memory.sessionEmpty")}</li>`;
+      return;
+    }
+    list.innerHTML = "";
+    turns.slice().reverse().forEach((x) => {
+      const li = document.createElement("li");
+      li.innerHTML = `<b>${x.role === "user" ? "🙋 You" : "🧚 Nixie"}</b><div>${esc(x.text)}</div>`;
+      list.appendChild(li);
+    });
+  }).catch(() => {
+    list.innerHTML = "<li>—</li>";
+  });
 }
 
 export function renderFeedback(items) {
@@ -234,7 +343,7 @@ export function renderProviders(providers, reload) {
     card.className = "card provider-card";
     card.innerHTML = `
       <div class="pc-head">
-        <h3>${p.label}</h3>
+        <h3>${esc(p.label)}</h3>
         <span class="key-badge ${p.has_key ? "key-ok" : "key-miss"}">${p.has_key ? "KEY ✓" : "NO KEY"}</span>
       </div>
       <div class="pc-url">${esc(p.base_url)}</div>
@@ -248,7 +357,7 @@ export function renderProviders(providers, reload) {
       const btn = e.target.closest("button");
       btn.textContent = "…";
       try {
-        const res = await api(`/api/providers/${p.name}/test`, { method: "POST" });
+        const res = await api(`/api/providers/${encodeURIComponent(p.name)}/test`, { method: "POST" });
         toast(res.ok ? `✅ ${p.label}: ${res.detail} (${res.latency_ms}ms)` : `❌ ${p.label}: ${res.detail}`, res.ok ? "ok" : "err", 5200);
       } catch (err) { toast(err.message, "err"); }
       btn.innerHTML = `⚡ ${t("prov.test")}`;
@@ -257,7 +366,7 @@ export function renderProviders(providers, reload) {
       const btn = e.target.closest("button");
       btn.textContent = "…";
       try {
-        const res = await api(`/api/providers/${p.name}/models`);
+        const res = await api(`/api/providers/${encodeURIComponent(p.name)}/models`);
         if (res.models.length) {
           toast(`⇩ ${res.models.length} models: ${res.models.slice(0, 3).join(", ")}…`, "ok", 6000);
         } else toast("no models / key missing", "err");
@@ -266,7 +375,7 @@ export function renderProviders(providers, reload) {
     };
     card.querySelector(".rm")?.addEventListener("click", async () => {
       if (!confirm(`Remove provider "${p.label}"?`)) return;
-      await api(`/api/providers/${p.name}`, { method: "DELETE" });
+      await api(`/api/providers/${encodeURIComponent(p.name)}`, { method: "DELETE" });
       reload();
     });
     grid.appendChild(card);
@@ -322,7 +431,7 @@ export function renderToolStatus(tools) {
     const chip = document.createElement("div");
     chip.className = "chip";
     chip.innerHTML = `<span class="dot ${tool.ok ? "on" : tool.name === "llm" ? "err" : "warn"}"></span>
-      <span>${tool.label}</span><span class="muted small">${esc(tool.detail || "")}</span>`;
+      <span>${esc(tool.label)}</span><span class="muted small">${esc(tool.detail || "")}</span>`;
     el.appendChild(chip);
   });
 }
@@ -391,12 +500,16 @@ export function initToolsPanel() {
       fsPath.value = item.dataset.path;
       loadFiles();
     } else {
-      const res = await api(`/api/fs/read?path=${encodeURIComponent(item.dataset.path)}`);
-      if (res.ok) {
-        const out = document.getElementById("media-result");
-        out.hidden = false;
-        out.textContent = `📄 ${item.dataset.path}\n\n${String(res.content).slice(0, 4000)}`;
-        document.querySelector("#tab-tools").scrollIntoView();
+      try {
+        const res = await api(`/api/fs/read?path=${encodeURIComponent(item.dataset.path)}`);
+        if (res.ok) {
+          const out = document.getElementById("media-result");
+          out.hidden = false;
+          out.textContent = `📄 ${item.dataset.path}\n\n${String(res.content).slice(0, 4000)}`;
+          document.querySelector("#tab-tools").scrollIntoView();
+        }
+      } catch (err) {
+        toast(err.message, "err");
       }
     }
   };
@@ -405,11 +518,13 @@ export function initToolsPanel() {
     list.innerHTML = "<li class='muted'>…</li>";
     api(`/api/fs/list?path=${encodeURIComponent(fsPath.value)}`).then((res) => {
       list.innerHTML = "";
-      const up = document.createElement("div");
-      up.className = "fs-item";
-      up.innerHTML = "📁 ..";
-      up.onclick = () => { fsPath.value = res.parent || "~"; loadFiles(); };
-      list.appendChild(up);
+      if (res.parent !== undefined) {
+        const up = document.createElement("div");
+        up.className = "fs-item";
+        up.innerHTML = "📁 ..";
+        up.onclick = () => { fsPath.value = res.parent || "~"; loadFiles(); };
+        list.appendChild(up);
+      }
       res.entries.forEach((e2) => {
         const item = document.createElement("div");
         item.className = "fs-item";
@@ -418,13 +533,13 @@ export function initToolsPanel() {
         item.innerHTML = `${e2.type === "dir" ? "📁" : "📄"} <span>${esc(e2.name)}</span><span class="sz">${fmtSize(e2.size)}</span>`;
         list.appendChild(item);
       });
-    }).catch((e) => { list.innerHTML = `<li class="muted">⚠️ ${e.message}</li>`; });
+    }).catch((e) => { list.innerHTML = `<li class="muted">⚠️ ${esc(e.message)}</li>`; });
   }
   loadFiles();
 }
 
 // ═══════════════════════ SETTINGS ═══════════════════════
-export function renderSettings(settings, providers, agents) {
+export function renderSettings(settings, providers, agents, callbacks = {}) {
   const s = settings;
   const lang = document.getElementById("set-lang");
   lang.value = s.language || "en";
@@ -449,8 +564,20 @@ export function renderSettings(settings, providers, agents) {
     api("/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ browser_headless: e.target.checked }) });
 
   document.getElementById("set-tts").checked = (s.tts || {}).enabled !== false;
-  document.getElementById("set-tts").onchange = (e) =>
+  document.getElementById("set-tts").onchange = (e) => {
     api("/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tts: { enabled: e.target.checked } }) });
+    callbacks.onTtsChange && callbacks.onTtsChange(e.target.checked);
+  };
+
+  // wake word preference
+  const wakeChk = document.getElementById("set-wake");
+  if (wakeChk) {
+    wakeChk.checked = localStorage.getItem("nixie-wake") === "on";
+    wakeChk.onchange = () => {
+      localStorage.setItem("nixie-wake", wakeChk.checked ? "on" : "off");
+      callbacks.onWakeChange && callbacks.onWakeChange(wakeChk.checked);
+    };
+  }
 
   const voiceSel = document.getElementById("set-voice");
   voiceSel.innerHTML = VOICES.map(([v, l]) => `<option value="${v}">${l}</option>`).join("");
@@ -466,11 +593,14 @@ export function renderSettings(settings, providers, agents) {
       });
       if (!res.ok) throw new Error("TTS failed");
       const blob = await res.blob();
-      new Audio(URL.createObjectURL(blob)).play();
+      const url = URL.createObjectURL(blob);
+      const audio = new Audio(url);
+      audio.onended = () => URL.revokeObjectURL(url);
+      audio.play().catch(() => {});
     } catch (e) { toast(e.message, "err"); }
   };
 
-  // model bindings
+  // model bindings — listener on BOTH the provider select AND the model input
   const wrap = document.getElementById("model-bindings");
   wrap.innerHTML = "";
   Object.entries(s.bindings || {}).forEach(([key, b]) => {
@@ -480,16 +610,17 @@ export function renderSettings(settings, providers, agents) {
     row.innerHTML = `
       <label>${agent ? agent.emoji + " " + key : key}</label>
       <div style="display:flex;gap:6px">
-        <select class="mb-prov">${providers.map((p) => `<option value="${p.name}" ${p.name === b.provider ? "selected" : ""}>${p.label}</option>`).join("")}</select>
+        <select class="mb-prov">${providers.map((p) => `<option value="${esc(p.name)}" ${p.name === b.provider ? "selected" : ""}>${esc(p.label)}</option>`).join("")}</select>
         <input class="mb-model search-input mono" style="width:170px" value="${esc(b.model)}" />
       </div>`;
-    row.querySelector("select, input").addEventListener("change", async () => {
+    const saveBinding = async () => {
       await api(`/api/agents/${key}`, {
         method: "PATCH", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ binding: { provider: row.querySelector(".mb-prov").value, model: row.querySelector(".mb-model").value } }),
       });
       toast("💾 routing saved");
-    });
+    };
+    row.querySelectorAll("select, input").forEach((el) => el.addEventListener("change", saveBinding));
     wrap.appendChild(row);
   });
 
@@ -502,6 +633,94 @@ export function renderSettings(settings, providers, agents) {
     a.download = "nixie-memory.json";
     a.click();
   };
+
+  renderIntegrations();
+}
+
+// ═══════════════════════ INTEGRATIONS ═══════════════════════
+export function renderIntegrations() {
+  const saveBtn = document.getElementById("tg-save");
+  if (!saveBtn) return;
+
+  saveBtn.onclick = async () => {
+    const token = document.getElementById("tg-token").value.trim();
+    if (!token) return toast("token paste karo", "err");
+    saveBtn.textContent = "…";
+    try {
+      const res = await api("/api/integrations/telegram", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ bot_token: token }),
+      });
+      toast(`✅ Connected: @${res.bot.username}`);
+      loadTgStatus();
+    } catch (e) {
+      toast(e.message, "err", 6000);
+    }
+    saveBtn.textContent = "Save token";
+  };
+
+  document.getElementById("notion-save").onclick = async () => {
+    const token = document.getElementById("notion-token").value.trim();
+    if (!token) return toast("token paste karo", "err");
+    try {
+      await api("/api/integrations/notion", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token }),
+      });
+      document.getElementById("notion-token").value = "";
+      toast("📓 Notion connected");
+    } catch (e) { toast(e.message, "err"); }
+  };
+
+  loadTgStatus();
+}
+
+async function loadTgStatus() {
+  const box = document.getElementById("tg-chats");
+  if (!box) return;
+  try {
+    const st = (await api("/api/integrations")).telegram;
+    let html = "";
+    (st.pending_chats || []).forEach((c) => {
+      html += `
+        <div class="tg-chat pending">
+          <span>⏳ ${esc(c.name || c.chat_id)}${c.username ? " (@" + esc(c.username) + ")" : ""} — approval pending</span>
+          <span>
+            <button class="pill-btn" data-approve="1" data-id="${esc(c.chat_id)}" data-name="${esc(c.name || "")}">✓ Approve</button>
+            <button class="pill-btn" data-approve="0" data-id="${esc(c.chat_id)}">✕</button>
+          </span>
+        </div>`;
+    });
+    (st.approved_chats || []).forEach((c) => {
+      html += `
+        <div class="tg-chat approved">
+          <span>✅ ${esc(c.name || c.chat_id)}${c.username ? " (@" + esc(c.username) + ")" : ""}</span>
+          <button class="pill-btn" data-revoke="1" data-id="${esc(c.chat_id)}">revoke</button>
+        </div>`;
+    });
+    box.innerHTML = html || '<p class="muted small">Bot banao, token save karo, phir apne phone se bot ko <b>/start</b> bhejo — approve yahan aayega.</p>';
+    box.querySelectorAll("button[data-approve]").forEach((b) => {
+      b.onclick = async () => {
+        await api("/api/integrations/telegram/chats", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ chat_id: b.dataset.id, name: b.dataset.name, approve: b.dataset.approve === "1" }),
+        });
+        loadTgStatus();
+        toast(b.dataset.approve === "1" ? "✅ chat approved" : "chat removed");
+      };
+    });
+    box.querySelectorAll("button[data-revoke]").forEach((b) => {
+      b.onclick = async () => {
+        await api("/api/integrations/telegram/chats", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ chat_id: b.dataset.id, approve: false }),
+        });
+        loadTgStatus();
+      };
+    });
+  } catch (e) {
+    box.innerHTML = `<p class="muted small">${esc(e.message)}</p>`;
+  }
 }
 
 // helpers

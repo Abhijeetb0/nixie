@@ -1,4 +1,4 @@
-// Chat — messages, voice, attachments, TTS, live status, tool chips, approvals
+// Chat — messages, voice, wake word, attachments, TTS, live status, tool chips, approvals
 import { api, toast, esc } from "./api.js";
 import { on } from "./ws.js";
 import { t } from "./i18n.js";
@@ -7,7 +7,7 @@ let ttsOn = true;
 let pendingFiles = [];
 let recording = false;
 let mediaRecorder = null;
-let currentBubble = null; // {el, chipsEl, toolChips: Map}
+let currentBubble = null; // {el, chipsEl, toolChips: Map, agents: Map}
 
 export function initChat(onAgentSwitch) {
   const $ = (id) => document.getElementById(id);
@@ -38,12 +38,6 @@ export function initChat(onAgentSwitch) {
     btn.addEventListener("click", () => {
       const q = btn.dataset.q;
       if (q.startsWith("Remember that ")) {
-        input.value = q;
-        input.focus();
-        const put = (v) => { input.value = "Remember that " + v; input.focus(); };
-        input.value = q;
-        input.addEventListener("input", () => {}, { once: true });
-        // simple prompt-style entry
         const val = prompt(t("chat.q2") + " — kya yaad rakhna hai?");
         if (val) { input.value = `yaad rakhna ki ${val}`; send(); }
       } else {
@@ -53,12 +47,16 @@ export function initChat(onAgentSwitch) {
     });
   });
 
-  // ── TTS toggle
+  // ── TTS toggle (kept in sync with settings.tts.enabled)
   $("tts-toggle").addEventListener("click", () => {
-    ttsOn = !ttsOn;
-    $("tts-toggle").classList.toggle("on", ttsOn);
+    setTts(!ttsOn);
+    api("/api/settings", {
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tts: { enabled: ttsOn } }),
+    }).catch(() => {});
     toast(ttsOn ? "🔊 Voice on" : "🔇 Voice off");
   });
+  api("/api/settings").then((s) => setTts((s.settings?.tts || {}).enabled !== false)).catch(() => {});
 
   $("chat-clear").addEventListener("click", () => {
     messages.innerHTML = `<div class="empty-note">${t("chat.empty")}</div>`;
@@ -79,17 +77,17 @@ export function initChat(onAgentSwitch) {
   // ── live events → status + tool chips
   on("agent_start", (e) => {
     setLive(`${e.emoji || "🤖"} <b>${esc(e.name || e.agent)}</b> ${t("status.working")}…`, true);
-    ensureChipFor(e.agent, e.name);
+    ensureAgentSection(e.agent, e.name);
   });
   on("tool_call", (e) => {
     setLive(`🔧 <b>${esc(e.tool)}</b> (${esc(e.agent)})`, true);
-    addOrUpdateChip(e.agent, e.tool, "run");
+    addOrUpdateChip(e.agent, e.tool, "run", e.args || "");
   });
   on("tool_result", (e) => {
-    addOrUpdateChip(e.agent, e.tool, e.ok ? "ok" : "err");
+    addOrUpdateChip(e.agent, e.tool, e.ok ? "ok" : "err", e.preview || "");
   });
   on("agent_done", (e) => {
-    addOrUpdateChip(e.agent, null, "done");
+    markAgentDone(e.agent);
   });
   on("memories_learned", (e) => {
     toast(`🧠 ${t("feed.learn")} ${e.count} memory`, "ok");
@@ -97,7 +95,7 @@ export function initChat(onAgentSwitch) {
   on("approval_requested", (e) => showApproval(e.approval));
 
   // ────────────────────────── send flow
-  async function send() {
+  async function send(voice = false) {
     const text = input.value.trim();
     if (!text && pendingFiles.length === 0) return;
     const agent = select.value;
@@ -108,6 +106,7 @@ export function initChat(onAgentSwitch) {
     const fd = new FormData();
     fd.append("message", text || "(see attachments)");
     fd.append("agent", agent);
+    fd.append("voice", voice ? "true" : "false");
     pendingFiles.forEach((f) => fd.append("files", f));
     pendingFiles = [];
     renderAttachList();
@@ -122,7 +121,10 @@ export function initChat(onAgentSwitch) {
     try {
       const res = await api("/api/chat", { method: "POST", body: fd });
       finishBubble(currentBubble, res, av);
-      if (res.ok !== false && ttsOn) speak(res.reply);
+      if (res.ok !== false && (ttsOn || voice)) {
+        if (res.audio_url) playAudio(res.audio_url);
+        else if (voice) speak(res.reply);
+      }
     } catch (err) {
       finishBubble(currentBubble, { reply: `⚠️ ${err.message}`, ok: false, tool_calls: [] }, av, true);
     } finally {
@@ -168,25 +170,20 @@ export function initChat(onAgentSwitch) {
       </div>`;
     messages.appendChild(el);
     scrollDown();
-    return { el, chipsEl: el.querySelector(".chips"), chips: new Map(), toolChips: new Map() };
+    return { el, chipsEl: el.querySelector(".chips"), toolChips: new Map(), agents: new Map() };
   }
 
   function finishBubble(bubble, res, av, isError = false) {
     if (!bubble) return;
     const dots = bubble.el.querySelector(".thinking-dots");
     if (dots) dots.remove();
-    if (res.model) {
+    const modelBits = [res.model, res.provider].filter(Boolean).join(" · ");
+    if (modelBits) {
       const meta = bubble.el.querySelector(".msg-meta");
       const m = document.createElement("span");
       m.className = "model";
-      m.textContent = res.model;
+      m.textContent = modelBits;
       meta.appendChild(m);
-    }
-    // move tool chips up from live layer
-    if (bubble.toolChips.size) {
-      const holder = document.createElement("div");
-      bubble.toolChips.forEach((c) => holder.appendChild(c));
-      bubble.el.querySelector(".msg-body").insertBefore(holder, bubble.chipsEl);
     }
     const body = document.createElement("div");
     body.textContent = res.reply || (isError ? "error" : "(no reply)");
@@ -225,33 +222,59 @@ export function initChat(onAgentSwitch) {
     scrollDown();
   }
 
-  // live tool chips (created before final response arrives)
-  function ensureChipFor(agentKey, agentName) {
-    if (!currentBubble) return;
-    if (!currentBubble.toolChips.has(agentKey)) {
-      const label = document.createElement("div");
-      label.style.cssText = "font-size:11px;color:var(--muted);margin-top:6px";
-      label.textContent = agentName || agentKey;
-      currentBubble.toolChips.set(agentKey, label);
-      currentBubble.chipsEl.appendChild(label);
-    }
+  // live tool chips — ONE chip per tool call, updated in place as results arrive
+  function ensureAgentSection(agentKey, agentName) {
+    if (!currentBubble || currentBubble.agents.has(agentKey)) return currentBubble?.agents.get(agentKey);
+    const wrap = document.createElement("div");
+    wrap.className = "agent-chip-group";
+    const label = document.createElement("div");
+    label.className = "agent-chip-label";
+    label.textContent = agentName || agentKey;
+    wrap.appendChild(label);
+    currentBubble.chipsEl.appendChild(wrap);
+    currentBubble.agents.set(agentKey, wrap);
+    return wrap;
   }
 
-  function addOrUpdateChip(agentKey, tool, state) {
-    if (!currentBubble) return;
+  function addOrUpdateChip(agentKey, tool, state, detail = "") {
+    if (!currentBubble || !tool) return;
+    const key = `${agentKey}:${tool}:${currentBubble.agents.size}:${Date.now()}`; // unique per call
     const map = currentBubble.toolChips;
-    if (tool === null) return; // agent done
-    if (!map.has(agentKey)) ensureChipFor(agentKey, agentKey);
-    const chip = document.createElement("div");
-    chip.className = "tool-chip";
-    chip.innerHTML = `
-      <div class="tc-head"><span>🔧</span><b>${esc(tool)}</b>
-        <span class="tc-status ${state}">${state === "run" ? "…" : state === "ok" ? "✓" : "✗"}</span></div>
-      <div class="tc-body"><pre></pre></div>`;
-    chip.querySelector(".tc-head").addEventListener("click", () => chip.classList.toggle("open"));
-    map.get(agentKey).after(chip);
-    map.set(agentKey + ":" + tool, chip);
-    scrollDown();
+    // find a running chip for the same agent+tool (a call in flight)
+    let chip = null;
+    for (const [k, c] of map) {
+      if (k.startsWith(`${agentKey}:${tool}:`) && c.dataset.state === "run") { chip = c; map.delete(k); break; }
+    }
+    if (!chip) {
+      const section = ensureAgentSection(agentKey, agentKey);
+      if (!section) return;
+      chip = document.createElement("div");
+      chip.className = "tool-chip";
+      chip.dataset.state = state;
+      chip.innerHTML = `
+        <div class="tc-head"><span>🔧</span><b>${esc(tool)}</b>
+          <span class="tc-status ${state}">${state === "run" ? "…" : state === "ok" ? "✓" : "✗"}</span></div>
+        <div class="tc-body"><pre></pre></div>`;
+      chip.querySelector(".tc-head").addEventListener("click", () => chip.classList.toggle("open"));
+      section.appendChild(chip);
+      scrollDown();
+    }
+    chip.dataset.state = state;
+    const st = chip.querySelector(".tc-status");
+    st.className = `tc-status ${state}`;
+    st.textContent = state === "run" ? "…" : state === "ok" ? "✓" : "✗";
+    const pre = chip.querySelector("pre");
+    if (detail && pre && !pre.textContent) pre.textContent = String(detail).slice(0, 600);
+  }
+
+  function markAgentDone(agentKey) {
+    if (!currentBubble) return;
+    // flip any still-running chips of this agent to a neutral state
+    for (const [, c] of currentBubble.toolChips) {
+      if (c.dataset.state === "run" && c.closest(".agent-chip-group") === currentBubble.agents.get(agentKey)) {
+        c.dataset.state = "done";
+      }
+    }
   }
 
   function setLive(html, show) {
@@ -260,7 +283,7 @@ export function initChat(onAgentSwitch) {
     liveStatus.innerHTML = `<div class="spinner"></div><div>${html}</div>`;
   }
 
-  // ────────────────────────── voice
+  // ────────────────────────── voice recording (push to talk)
   async function toggleMic() {
     if (recording) { mediaRecorder?.stop(); return; }
     try {
@@ -272,12 +295,17 @@ export function initChat(onAgentSwitch) {
         stream.getTracks().forEach((tk) => tk.stop());
         recording = false;
         $("btn-mic").classList.remove("rec");
-        const blob = new Blob(chunks, { type: mediaRecorder.mimeType || "audio/webm" });
+        // the recorder's actual container: Chrome=audio/webm, Firefox=audio/ogg,
+        // Safari=audio/mp4 — the extension must match or the server-side
+        // transcoder gets a file whose name lies about its format
+        const mime = (mediaRecorder && mediaRecorder.mimeType) || "audio/webm";
+        const blob = new Blob(chunks, { type: mime });
         if (blob.size < 800) return;
+        const ext = mime.includes("ogg") ? "ogg" : mime.includes("mp4") ? "m4a" : "webm";
         toast("🎙 transcribing…");
         try {
           const fd = new FormData();
-          fd.append("file", blob, "voice.webm");
+          fd.append("file", blob, `voice.${ext}`);
           const res = await api("/api/voice/transcribe", { method: "POST", body: fd });
           input.value += (input.value ? " " : "") + res.text;
           input.focus();
@@ -293,6 +321,12 @@ export function initChat(onAgentSwitch) {
   }
 
   // ────────────────────────── TTS
+  function playAudio(url) {
+    // media_speak / voice replies come back as a server URL
+    const audio = new Audio(url);
+    audio.play().catch(() => {});
+  }
+
   async function speak(text) {
     if (!text || text.length > 3000) return;
     try {
@@ -303,8 +337,16 @@ export function initChat(onAgentSwitch) {
       });
       if (!res.ok) return;
       const blob = await res.blob();
-      new Audio(URL.createObjectURL(blob)).play();
+      const url = URL.createObjectURL(blob);
+      const audio = new Audio(url);
+      audio.onended = () => URL.revokeObjectURL(url); // don't leak blobs
+      audio.play().catch(() => URL.revokeObjectURL(url));
     } catch (_) { /* silent */ }
+  }
+
+  function setTts(on) {
+    ttsOn = !!on;
+    $("tts-toggle").classList.toggle("on", ttsOn);
   }
 
   // ────────────────────────── approvals
@@ -354,5 +396,11 @@ export function initChat(onAgentSwitch) {
 
   function scrollDown() { messages.scrollTop = messages.scrollHeight; }
 
-  return { setAgent: (key) => (select.value = key), getAgent: () => select.value };
+  return {
+    setAgent: (key) => (select.value = key),
+    getAgent: () => select.value,
+    setTts,
+    // used by the wake-word loop: fills input, sends with voice reply
+    sendVoice: (text) => { input.value = text; return send(true); },
+  };
 }
