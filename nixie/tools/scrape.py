@@ -89,7 +89,7 @@ async def web_scrape_links(ctx, url: str, limit: int = 60):
     try:
         html, final_url = await _fetch_html(url)
     except Exception as e:
-        return {"ok": False, "error": f"Fetch failed: {e}"}
+        return {"ok": False, "error": f"Fetch failed: {type(e).__name__}: {e}"}
     soup = _soup(html)
     links, seen = [], set()
     for a in soup.find_all("a", href=True):
@@ -118,7 +118,7 @@ async def web_scrape_tables(ctx, url: str, limit: int = 5):
     try:
         html, final_url = await _fetch_html(url)
     except Exception as e:
-        return {"ok": False, "error": f"Fetch failed: {e}"}
+        return {"ok": False, "error": f"Fetch failed: {type(e).__name__}: {e}"}
     soup = _soup(html)
     tables = []
     for t in soup.find_all("table")[: int(limit)]:
