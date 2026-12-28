@@ -1,4 +1,6 @@
 // Nixie i18n — English + Hinglish
+import { safeStorage } from "./api.js";
+
 export const STRINGS = {
   en: {
     "nav.dash": "Dashboard", "nav.chat": "Chat", "nav.agents": "Agents", "nav.memory": "Memory",
@@ -74,7 +76,7 @@ export const STRINGS = {
   },
 };
 
-let lang = localStorage.getItem("nixie-lang") || "en";
+let lang = safeStorage.get("nixie-lang") || "en";
 
 export function t(key) {
   return (STRINGS[lang] && STRINGS[lang][key]) || STRINGS.en[key] || key;
@@ -84,7 +86,7 @@ export function getLang() {
 }
 export function setLang(l) {
   lang = l === "hi" ? "hi" : "en";
-  localStorage.setItem("nixie-lang", lang);
+  safeStorage.set("nixie-lang", lang);
   applyI18n();
 }
 export function applyI18n() {

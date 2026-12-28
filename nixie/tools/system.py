@@ -1,19 +1,25 @@
-"""System tools — laptop info, media downloads (yt-dlp)."""
+"""System tools — laptop info (with live date/time), media downloads (yt-dlp)."""
 from __future__ import annotations
 
 import asyncio
 import platform as pyplatform
+from datetime import datetime
 
 from . import tool
 
 
 @tool(
     "system_info",
-    "Get info about the user's laptop: OS, CPU, RAM, disk, battery and top processes.",
+    "Get info about the user's laptop AND the current local date/time: OS, CPU, RAM, disk, battery, top processes, plus today's date, weekday, time and timezone.",
     {"type": "object", "properties": {}},
 )
 def system_info(ctx):
     import psutil
+
+    # current local date/time — without this the agent literally could not
+    # answer 'abhi kitna time hua hai'
+    now = datetime.now().astimezone()
+    tzname = now.tzname() or ""
 
     procs = []
     for p in sorted(
@@ -35,6 +41,11 @@ def system_info(ctx):
     mem = psutil.virtual_memory()
     disk = psutil.disk_usage("/")
     info = {
+        "date": now.strftime("%Y-%m-%d"),
+        "time": now.strftime("%H:%M:%S"),
+        "weekday": now.strftime("%A"),
+        "iso_time": now.isoformat(timespec="seconds"),
+        "timezone": f"{tzname} (UTC{now.strftime('%z')})",
         "os": f"{pyplatform.system()} {pyplatform.release()}",
         "hostname": pyplatform.node(),
         "cpu_cores": psutil.cpu_count(),

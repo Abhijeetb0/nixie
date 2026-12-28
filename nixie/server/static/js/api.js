@@ -1,11 +1,27 @@
 // tiny fetch helper + toasts + token handling
 // If the dashboard was opened with ?token=... (remote access), remember it
 // and attach it to every request + the WebSocket.
+
+// safeStorage — localStorage can be ENTIRELY ABSENT (WebKit2GTK private mode,
+// restricted browsers). If any module touches it directly at import time the
+// whole dashboard dies with ReferenceError before rendering. Every read/write
+// goes through here; when localStorage is missing we degrade to memory.
+const memStore = new Map();
+
+ export const safeStorage = {
+  get(key) {
+    try { return localStorage.getItem(key); } catch (_) { return memStore.has(key) ? memStore.get(key) : null; }
+  },
+  set(key, value) {
+    try { localStorage.setItem(key, value); } catch (_) { memStore.set(key, value); }
+  },
+};
+
 const urlToken = new URLSearchParams(location.search).get("token");
-if (urlToken) localStorage.setItem("nixie-token", urlToken);
+if (urlToken) safeStorage.set("nixie-token", urlToken);
 
 export function authToken() {
-  return localStorage.getItem("nixie-token") || "";
+  return safeStorage.get("nixie-token") || "";
 }
 
 export async function api(path, opts = {}) {
