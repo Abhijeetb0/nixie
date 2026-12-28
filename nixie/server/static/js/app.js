@@ -8,6 +8,7 @@ import { initVoice, voiceSupported } from "./voice.js";
 import {
   renderAgents, renderMemory, renderFeedback, renderProviders, renderToolStatus,
   renderRequests, renderSession, renderSettings, initToolsPanel, initDiagnostics,
+  renderUsage, initUsagePanel,
 } from "./panels.js";
 
 let OVERVIEW = null;
@@ -22,6 +23,7 @@ const TITLES = {
   requests: ["Requests", "req.sub"],
   memory: ["Memory", "memory.sub"],
   providers: ["Providers", "prov.sub"],
+  usage: ["Usage", "usage.sub"],
   tools: ["Tools", "tools.sub"],
   settings: ["Settings", "set.general"],
 };
@@ -40,6 +42,7 @@ function activateTab(name) {
   safeStorage.set("nixie-tab", name);
   if (name === "requests") renderRequests();
   if (name === "memory") renderSession();
+  if (name === "usage") renderUsage();
 }
 
 // ── language toggle
@@ -63,6 +66,7 @@ async function boot() {
   initToolsPanel();
   initVoiceUI(chatApi);
   initDiagnostics();
+  initUsagePanel();
 
   await loadOverview();
 
@@ -106,6 +110,10 @@ async function boot() {
   });
   on("memories_learned", () => {
     loadOverview(false);
+  });
+  // Phase 6: a finished task's usage landed — refresh the Usage tab live
+  on("usage_recorded", () => {
+    if (currentTab() === "usage") renderUsage();
   });
 
   // graph node click → that agent's card
