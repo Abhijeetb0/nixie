@@ -117,6 +117,11 @@ class Orchestrator:
         return "\n".join(lines)
 
     # ------------------------------------------------------------------ main entry
+    ROUTING_HINTS = {
+        "direct": "[Routing mode: direct — handle this task yourself with your own tools; do NOT delegate to the planner.]",
+        "planned": "[Routing mode: planned — hand this task to the planner agent unless it is trivial small talk.]",
+    }
+
     async def handle(
         self,
         message: str,
@@ -144,6 +149,12 @@ class Orchestrator:
 
         composed = message
         notes = []
+        # routing-mode hint (Settings → Task routing) nudges the manager
+        # without touching its saved system prompt
+        if agent_key == self.manager_key:
+            hint = self.ROUTING_HINTS.get(str(settings.get("routing_mode") or "auto"))
+            if hint:
+                notes.append(hint)
         if self.learner.is_explicit(message):
             self.learner.save_explicit(message)
             notes.append("[Nixie saved this to long-term memory ✦]")
