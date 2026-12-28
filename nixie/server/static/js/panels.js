@@ -839,6 +839,76 @@ export function fmtSize(bytes) {
   return `${(bytes / 1024 ** 3).toFixed(1)}G`;
 }
 
+// ══════════════ Phase 6: Usage tab ══════════════
+let usageDays = 7;
+
+export async function renderUsage() {
+  const chart = document.getElementById("usage-chart");
+  if (!chart) return;
+  try {
+    const res = await api(`/api/usage?days=${usageDays}`);
+    const t = res.totals || {};
+    const chips = document.getElementById("usage-chips");
+    if (chips) chips.innerHTML = `
+      <div class="chip"><span>total tokens</span><b>${(t.total || 0).toLocaleString()}</b></div>
+      <div class="chip"><span>prompt</span><b>${(t.prompt || 0).toLocaleString()}</b></div>
+      <div class="chip"><span>completion</span><b>${(t.completion || 0).toLocaleString()}</b></div>
+      <div class="chip"><span>LLM calls</span><b>${(t.calls || 0).toLocaleString()}</b></div>
+      <div class="chip"><span>tasks</span><b>${(t.tasks || 0).toLocaleString()}</b></div>`;
+    const days = res.days || [];
+    if (!days.length) {
+      chart.innerHTML = '<p class="muted">— no usage recorded yet —</p>';
+    } else {
+      const max = Math.max(...days.map((d) => (d.prompt || 0) + (d.completion || 0)), 1);
+      chart.innerHTML = days.map((d) => {
+        const tot = (d.prompt || 0) + (d.completion || 0);
+        const h = Math.max(4, Math.round((tot / max) * 100));
+        return `<div class="u-bar-wrap" title="${esc(d.date)}: ${tot.toLocaleString()} tok · ${d.tasks} task(s)">
+          <div class="u-bar" style="height:${h}%"></div>
+          <span class="u-bar-lbl">${esc(d.date.slice(5))}</span>
+        </div>`;
+      }).join("");
+    }
+    renderUsageTable("usage-models", res.by_model || [], (r) => `${esc(r.provider)}/${esc(r.model)}`);
+    renderUsageTable("usage-agents", res.by_agent || [], (r) => esc(r.agent));
+  } catch (e) {
+    chart.innerHTML = `<p class="muted">⚠️ ${esc(e.message)}</p>`;
+  }
+}
+
+function renderUsageTable(id, rows, label) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  if (!rows.length) { el.innerHTML = '<p class="muted small">—</p>'; return; }
+  const max = Math.max(...rows.map((r) => (r.prompt || 0) + (r.completion || 0)), 1);
+  el.innerHTML = rows.slice(0, 10).map((r) => {
+    const tot = (r.prompt || 0) + (r.completion || 0);
+    const pct = Math.round((tot / max) * 100);
+    return `<div class="u-row">
+      <div class="u-row-label mono">${label(r)}</div>
+      <div class="u-row-bar"><div style="width:${pct}%"></div></div>
+      <div class="u-row-val mono">${tot.toLocaleString()}</div>
+    </div>`;
+  }).join("");
+}
+
+export function initUsagePanel() {
+  const sel = document.getElementById("usage-days");
+  if (sel) {
+    sel.value = String(usageDays);
+    sel.onchange = () => { usageDays = parseInt(sel.value, 10) || 7; renderUsage(); };
+  }
+  document.getElementById("usage-refresh")?.addEventListener("click", () => renderUsage());
+  document.getElementById("usage-clear")?.addEventListener("click", async () => {
+    if (!confirm("Wipe ALL usage history?")) return;
+    try {
+      await api("/api/usage", { method: "DELETE" });
+      toast("🗑 usage history cleared");
+      renderUsage();
+    } catch (e) { toast(e.message, "err"); }
+  });
+}
+
 // ══════════════ Phase 5: Settings health panel (diagnostics + self-repair) ══════════════
 export function initDiagnostics() {
   const runBtn = document.getElementById("diag-run");
