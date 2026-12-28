@@ -14,6 +14,7 @@ Voice (wake word!) • Video • Screen • Browser • Files • Memory • Tel
 Nixie tumhare laptop pe chalne wala ek **multi-agent system** hai:
 
 - 🧚 **Manager** tumse baat karta hai, kaam samajhta hai, aur specialist agents ko deta hai
+- 🧭 **Planner** complex tasks ko chhote steps me todta hai aur independent steps **parallel** me chala deta hai — fast + token-safe
 - 🧑‍💻 **Coder** code likhta hai, **chala** kar dikhaata hai, debug karta hai
 - ✍️ **Writer** content likhta hai • 🕸️ **Scraper** web se data nikaalta hai (apne browser ke saath)
 - 🔍 **Researcher** multi-source research • 📊 **Analyst** data analysis + charts • 🌐 **Translator** translation
@@ -108,7 +109,7 @@ nixie app                        # desktop app | nixie start = browser
 | **Memory** | Long-term memory + **current session** + learning log — search, add, delete |
 | **Providers** | Koi bhi API add karo (name + base URL + key + models), Test button se check karo |
 | **Tools** | Screen capture + "screen ke baare me poochho", Media Lab (audio/video/image), File browser (parent navigation ke saath) |
-| **Settings** | Language (English⇄Hinglish), voice, wake word, shell safety, model routing, **Integrations (Telegram + Notion)** |
+| **Settings** | Language (English⇄Hinglish), voice, wake word, shell safety, task routing (auto/planned/direct), model routing, **Integrations (Telegram + Notion)** |
 
 **Language toggle**: sidebar me `EN ⇄ हिं` — pura dashboard Hinglish me ho jata hai. Aur Nixie khud tumhari bhasha mirror karti hai — **English, Hindi, Hinglish** jo tum use karo.
 
@@ -238,7 +239,7 @@ nixie/
 │   │   └── memory/           # SQLite store + learner (FTS5 search)
 │   ├── tools/                # 30+ tools: fs, shell, screen, browser,
 │   │                         # scrape, media (STT/TTS/video), notion, system…
-│   ├── agents/               # 7 built-in agents + custom registry
+│   ├── agents/               # 8 built-in agents (planner included) + custom registry
 │   ├── server/
 │   │   ├── app.py            # FastAPI + security middleware + lifespan
 │   │   ├── api.py            # REST routes (auth, validation, guards)
@@ -246,7 +247,7 @@ nixie/
 │   │   └── static/           # dashboard (vanilla JS, wake word included)
 │   ├── assets/icons/         # app icons — optional, generated locally (see its README)
 │   └── cli.py                # nixie command (app | start | chat | doctor…)
-├── tests/                    # pytest suite (53 tests incl. security; pip install -e ".[dev]")
+├── tests/                    # pytest suite (59 tests incl. security; pip install -e ".[dev]")
 ├── install.sh / install.bat  # installers + desktop shortcuts
 └── run.sh / run.bat          # quick start (desktop app)
 ```
