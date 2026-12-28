@@ -3,7 +3,7 @@
 // sentence, sends it to the crew, and speaks the answer back. She keeps
 // listening for follow-ups until you say "so jao"/"sleep"/"stop listening".
 // Uses the browser's Web Speech API (Chrome/Edge/pywebview).
-import { toast } from "./api.js";
+import { toast, safeStorage } from "./api.js";
 
 const WAKE_RE = /\b(?:hey|hello|hi|aye|oye)?\s*nixie\b/i;
 const SLEEP_RE = /\b(?:so\s+jao|sleep|stop\s+listening|band\s+karo|chup\s+ho\s+jao|that'?s all|bas)\b/i;
@@ -129,10 +129,10 @@ export function initVoice({ onVoiceMessage, onStateChange }) {
 
   // restore saved preference (but never auto-start without a user gesture —
   // some browsers block audio start before interaction)
-  if (localStorage.getItem("nixie-wake") === "on") {
+  if (safeStorage.get("nixie-wake") === "on") {
     // wait for first click anywhere, then start
     const kick = () => {
-      if (localStorage.getItem("nixie-wake") === "on") enable();
+      if (safeStorage.get("nixie-wake") === "on") enable();
       document.removeEventListener("click", kick);
     };
     document.addEventListener("click", kick, { once: true });

@@ -1,5 +1,5 @@
 // Nixie dashboard boot
-import { api, toast, esc } from "./api.js";
+import { api, toast, esc, safeStorage } from "./api.js";
 import { on, connect } from "./ws.js";
 import { applyI18n, setLang, t } from "./i18n.js";
 import { renderGraph, setBusy, pulse } from "./graph.js";
@@ -37,14 +37,14 @@ function activateTab(name) {
   document.getElementById("tab-title").textContent = title;
   document.getElementById("tab-sub").textContent = t(subKey);
   document.getElementById("tab-sub").dataset.i18n = subKey;
-  localStorage.setItem("nixie-tab", name);
+  safeStorage.set("nixie-tab", name);
   if (name === "requests") renderRequests();
   if (name === "memory") renderSession();
 }
 
 // ────────────────── language toggle
 document.getElementById("lang-toggle").addEventListener("click", async () => {
-  const cur = localStorage.getItem("nixie-lang") || "en";
+  const cur = safeStorage.get("nixie-lang") || "en";
   const next = cur === "en" ? "hi" : "en";
   setLang(next);
   document.getElementById("tab-sub").textContent = t(TITLES[currentTab()][1]);
@@ -111,7 +111,7 @@ async function boot() {
   renderGraphAndBind();
 
   // restore tab
-  activateTab(localStorage.getItem("nixie-tab") || "dashboard");
+  activateTab(safeStorage.get("nixie-tab") || "dashboard");
 
   // requests refresh button
   document.getElementById("req-refresh")?.addEventListener("click", () => renderRequests());
@@ -175,7 +175,7 @@ function initVoiceUI(chatApi) {
   });
   btn.addEventListener("click", () => {
     voice.toggle();
-    localStorage.setItem("nixie-wake", voice.enabled ? "on" : "off");
+    safeStorage.set("nixie-wake", voice.enabled ? "on" : "off");
     const chk = document.getElementById("set-wake");
     if (chk) chk.checked = voice.enabled;
   });
@@ -258,7 +258,7 @@ function fillAgentSelect() {
   const cur = sel.value || "manager";
   sel.innerHTML = `<option value="manager">🧚 Auto (Manager)</option>` +
     (OVERVIEW?.agents || []).filter((a) => a.key !== "manager" && a.enabled)
-      .map((a) => `<option value="${a.key}">${a.emoji} ${esc(a.name)}</option>`).join("");
+      .map((a) => `<option value="a.key">${a.emoji} ${esc(a.name)}</option>`).join("");
   sel.value = cur;
   if (!sel.value) sel.value = "manager";
 }
