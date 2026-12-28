@@ -16,7 +16,7 @@ echo -e "${NC}"
 need() { command -v "$1" >/dev/null 2>&1; }
 REPO_DIR="$(cd "$(dirname "$0")" && pwd)"
 
-# ── 0. outer-venv guard ─────────────────────────────────
+# ── 0. outer-venv guard ──
 # Nested venv confusion: .venv banane se pehle parent venv active ho to
 # pip galat jagah install karta hai aur `command not found: nixie` milta hai.
 if [ -n "$VIRTUAL_ENV" ]; then
@@ -26,7 +26,7 @@ if [ -n "$VIRTUAL_ENV" ]; then
     case "$REPLY" in [yY]*) ;; *) echo "theek hai — deactivate karke wapas aana!"; exit 1 ;; esac
 fi
 
-# ── 1. python check ──────────────────────────────────────
+# ── 1. python check ──
 if ! need python3; then
     echo -e "${RED}✗ python3 nahi mila.${NC}"
     echo "  Ubuntu/Debian : sudo apt install python3 python3-venv python3-pip"
@@ -42,7 +42,7 @@ if [ "$PYV" -lt 310 ]; then
 fi
 echo -e "${GREEN}✓${NC} $(python3 --version)"
 
-# ── 2. venv + deps ─────────────────────────────────────────────
+# ── 2. venv + deps ──
 # Linux + system GTK: a plain venv HIDES the system's gi/Gtk/WebKit2 from
 # pywebview (WebViewException: You must have either QT or GTK…). When the
 # system python has them, the venv shares system site-packages so the
@@ -95,7 +95,7 @@ else
     echo "  (Nixie phir bhi browser me chalegi: nixie start)"
 fi
 
-# ── 4. .env + API key ───────────────────────────────────────
+# ── 4. .env + API key ──
 if [ ! -f .env ]; then
     cp .env.example .env
     echo -e "${GREEN}✓${NC} .env banaya (examples se)"
@@ -130,7 +130,7 @@ PYEOF
     fi
 fi
 
-# ── 5. desktop shortcut (app icon ke saath) ─────────────────
+# ── 5. desktop shortcut (app icon ke saath) ──
 ICON="$REPO_DIR/nixie/assets/icons/nixie-icon.png"
 if [ "$(uname)" = "Darwin" ]; then
     # macOS: ~/Applications me .app bundle
@@ -179,7 +179,7 @@ DESKTOP
     echo -e "${GREEN}✓ app icon install: applications menu me 'Nixie'${NC}"
 fi
 
-# ── 6. health check ─────────────────────────────────────
+# ── 6. health check ──
 echo ""
 nixie doctor || true
 
