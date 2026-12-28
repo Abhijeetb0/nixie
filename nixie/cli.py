@@ -508,6 +508,42 @@ def nixie_home_cmd():
     return nixie_home()
 
 
+def _cmd_usage(args):
+    """Phase 6: token usage report — daily totals + per-model + per-agent."""
+    from .core.config import DB_PATH
+    from .core.memory.store import Store
+
+    days = max(1, min(args.days, 90))
+    store = Store(DB_PATH)
+    daily = store.usage_days(days)
+    by_model = store.usage_by_model(days)
+    by_agent = store.usage_by_agent(days)
+    store.close()
+
+    print(f"\n  🎟 Nixie usage — last {days} day(s)\n")
+    if not daily:
+        print("  (koi token spend record nahi hua — abhi tak task nahi chala)")
+        return
+    print("  date         prompt   completion   tasks")
+    for d in daily:
+        print(f"  {d['date']}  {d['prompt']:>9,}  {d['completion']:>11,}  {d['tasks']:>5}")
+    tp = sum(d["prompt"] for d in daily)
+    tc = sum(d["completion"] for d in daily)
+    tt = sum(d["tasks"] for d in daily)
+    print("  " + "─" * 46)
+    print(f"  TOTAL        {tp:>9,}  {tc:>11,}  {tt:>5}")
+    if by_model:
+        print("\n  by model:")
+        for m in by_model[:8]:
+            t = m["prompt"] + m["completion"]
+            print(f"    {m['provider']}/{m['model']:<38} {t:>9,} tok · {m['calls']} calls · {m['tasks']} task(s)")
+    if by_agent:
+        print("\n  by agent:")
+        for a in by_agent[:8]:
+            t = a["prompt"] + a["completion"]
+            print(f"    {a['agent']:<46} {t:>9,} tok · {a['tasks']} task(s)")
+
+
 def _cmd_agents(args):
     from .agents.registry import AgentRegistry
     from .core.config import DB_PATH
@@ -569,6 +605,10 @@ def main(argv=None):
     p_doc.add_argument("--deep", action="store_true", help="live provider pings + Chromium launch probe")
     p_doc.add_argument("--fix", action="store_true", help="run the safe self-repairs (asks first)")
     p_doc.set_defaults(func=_cmd_doctor)
+
+    p_use = sub.add_parser("usage", help="token usage report")
+    p_use.add_argument("--days", type=int, default=7, help="look back N days (1-90)")
+    p_use.set_defaults(func=_cmd_usage)
 
     p_ag = sub.add_parser("agents", help="list agents")
     p_ag.set_defaults(func=_cmd_agents)
