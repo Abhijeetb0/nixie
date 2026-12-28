@@ -36,6 +36,7 @@
       <button class="nav-btn" data-tab="requests"><span class="ico">📋</span><span data-i18n="nav.requests">Requests</span></button>
       <button class="nav-btn" data-tab="memory"><span class="ico">🧠</span><span data-i18n="nav.memory">Memory</span></button>
       <button class="nav-btn" data-tab="providers"><span class="ico">🔌</span><span data-i18n="nav.providers">Providers</span></button>
+      <button class="nav-btn" data-tab="usage"><span class="ico">🎟</span><span data-i18n="nav.usage">Usage</span></button>
       <button class="nav-btn" data-tab="tools"><span class="ico">🧰</span><span data-i18n="nav.tools">Tools</span></button>
       <button class="nav-btn" data-tab="settings"><span class="ico">⚙️</span><span data-i18n="nav.settings">Settings</span></button>
     </nav>
@@ -179,6 +180,40 @@
           <button id="btn-new-provider" class="grad-btn">＋ <span data-i18n="prov.add">Add Provider</span></button>
         </div>
         <div id="providers-grid" class="providers-grid"></div>
+      </div>
+    </section>
+
+    <!-- ══════════ USAGE ══════════ -->
+    <section id="tab-usage" class="tab">
+      <div class="tab-pad">
+        <div class="tab-head-row">
+          <p class="muted" data-i18n="usage.sub">Token spend per day / model / agent — the whole crew's bill</p>
+          <div style="display:flex;gap:8px">
+            <select id="usage-days" class="search-input">
+              <option value="7">last 7 days</option>
+              <option value="14">last 14 days</option>
+              <option value="30">last 30 days</option>
+              <option value="90">last 90 days</option>
+            </select>
+            <button id="usage-refresh" class="pill-btn">⟳</button>
+            <button id="usage-clear" class="pill-btn" style="border-color:var(--red);color:var(--red)" title="Wipe usage history">🗑 Clear</button>
+          </div>
+        </div>
+        <div class="stat-chips" id="usage-chips" style="margin-top:0"></div>
+        <div class="card" style="margin-top:14px">
+          <div class="card-head"><h2>📊 <span data-i18n="usage.daily">Daily tokens</span></h2></div>
+          <div id="usage-chart" class="usage-chart"></div>
+        </div>
+        <div class="usage-grid">
+          <div class="card">
+            <div class="card-head"><h2>🧠 by model</h2></div>
+            <div id="usage-models"></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>🤖 by agent</h2></div>
+            <div id="usage-agents"></div>
+          </div>
+        </div>
       </div>
     </section>
 
