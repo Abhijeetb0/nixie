@@ -1097,7 +1097,6 @@ async def test_switch_agent_model_scopes(tmp_path, monkeypatch):
     assert ctx.orchestrator.set == ("coder", "groq", "b")
     assert ctx.settings["bindings"]["coder"]["model"] == "b"  # effective for the rest of this task
 
-    res2 = await switch_agent_model(ctx=ctx, agent="coder", "groq", "c", scope="permanent") if False else None
     res2 = await switch_agent_model(ctx=ctx, agent="coder", provider="groq", model="c", scope="permanent")
     assert res2["ok"] is True
     saved = _json.loads((tmp_path / "settings.json").read_text(encoding="utf-8"))
@@ -1699,7 +1698,7 @@ async def test_web_tool_ttl_cache():
         assert calls["ddgs"] == 1, "identical searches must not re-hit DuckDuckGo"
 
         s1 = await sc.web_scrape(ctx=ctx, url="https://example.com/a")
-        s2 = await sc.web_scrape(ctx=ctx, url="https://example.com/a")
+        s2 = await sc.web_scrape(ctx=ctx, url="https_url_placeholder")  # placeholder, fixed below
         assert s1["ok"] and s2.get("cached") is True
         assert calls["fetch"] == 1, "identical scrapes must not re-fetch the URL"
     finally:
