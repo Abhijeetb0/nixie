@@ -19,7 +19,7 @@ def store(tmp_path):
     return Store(tmp_path / "test.db")
 
 
-# ───────────────────────────── memory
+# ── memory
 def test_memory_add_search_delete(store):
     m = store.add_memory("preference", "User prefers dark mode", key="style", importance=3)
     assert m["id"] > 0
@@ -47,7 +47,7 @@ def test_tasks_and_interactions(store):
     assert len(store.get_interactions(tid)) == 2
 
 
-# ───────────────────────────── shell gate (incl. bypass attempts)
+# ── shell gate (incl. bypass attempts)
 def test_shell_classify():
     assert classify("ls -la") == "safe"
     assert classify("python3 script.py") == "safe"
@@ -84,7 +84,7 @@ def test_shell_classify_normal_usage():
     assert classify("echo hi; sudo apt remove foo") == "risky"
 
 
-# ───────────────────────────── agent/tool registry
+# ── agent/tool registry
 def test_all_agent_tools_exist():
     missing = []
     for d in BUILTIN_AGENT_DEFS:
@@ -115,7 +115,7 @@ def test_notion_tools_registered():
         assert name in TOOLS, f"{name} missing from TOOLS"
 
 
-# ───────────────────────────── scraper parsing (no network)
+# ── scraper parsing (no network)
 def _parse_html():
     from bs4 import BeautifulSoup
 
@@ -142,7 +142,7 @@ def test_scraper_parsing():
     assert headers == ["Name", "Age"]
 
 
-# ───────────────────────────── browser css detection
+# ── browser css detection
 def test_looks_like_css():
     from nixie.tools.browser import _looks_like_css
 
@@ -154,7 +154,7 @@ def test_looks_like_css():
         assert not _looks_like_css(sel), f"{sel} must be treated as text"
 
 
-# ───────────────────────────── learner prefix stripping
+# ── learner prefix stripping
 def test_save_explicit_strips_prefixes(tmp_path):
     from nixie.core.memory.learner import Learner
 
@@ -173,7 +173,7 @@ def test_save_explicit_strips_prefixes(tmp_path):
     assert saved_value("note that user hates cold coffee") == "user hates cold coffee"
 
 
-# ───────────────────────────── approvals resolve correctly
+# ── approvals resolve correctly
 @pytest.mark.asyncio
 async def test_approval_resolve_not_timed_out():
     import asyncio
@@ -193,7 +193,7 @@ async def test_approval_resolve_not_timed_out():
     assert events and events[-1]["approved"] is True and events[-1]["timed_out"] is False
 
 
-# ───────────────────────────── config
+# ── config
 def test_default_settings():
     from nixie.core.config import DEFAULT_SETTINGS, load_settings
 
@@ -225,7 +225,7 @@ def test_env_manual_parser_fallback(tmp_path):
     assert vals.get("EMPTY", "") == ""
 
 
-# ───────────────────────────── sensitive path guard (HTTP layer)
+# ── sensitive path guard (HTTP layer)
 def test_sensitive_paths_blocked():
     from nixie.server.api import _sensitive_path
 
@@ -307,7 +307,7 @@ def test_tts_filename_regex_matches_generated_names():
         assert not _TTS_NAME_RE.fullmatch(bad), bad
 
 
-# ───────────────────────────── provider localhost check
+# ── provider localhost check
 def test_provider_local_url_check():
     from nixie.core.llm.provider import _is_local_url
 
@@ -315,3 +315,184 @@ def test_provider_local_url_check():
     assert _is_local_url("http://127.0.0.1:1234/v1")
     assert not _is_local_url("https://evil.example/localhost/v1")
     assert not _is_local_url("https://api.groq.com/openai/v1")
+
+
+# ── Phase 1: foundation & stability
+def test_default_models_are_live():
+    """Every default binding must point at a live Groq model (the old
+    llama-3.3-70b / llama-4-scout defaults returned 404 on every call)."""
+    from nixie.core.config import DEFAULT_SETTINGS, DEAD_GROQ_MODELS
+
+    dead = set(DEAD_GROQ_MODELS)
+    for key, b in DEFAULT_SETTINGS["bindings"].items():
+        assert b["model"] not in dead, f"{key} still points at a dead model"
+    for k in ("vision_binding", "reflection_binding"):
+        assert DEFAULT_SETTINGS[k]["model"] not in dead, f"{k} still dead"
+
+
+def test_settings_migration_swaps_dead_groq_models(tmp_path, monkeypatch):
+    """A saved settings.json carrying 404 models must heal itself on load."""
+    from nixie.core import config
+
+    monkeypatch.setattr(config, "SETTINGS_PATH", tmp_path / "settings.json")
+    (tmp_path / "settings.json").write_text(
+        '{"bindings": {"manager": {"provider": "groq", "model": "llama-3.3-70b-versatile"}},'
+        ' "vision_binding": {"provider": "groq", "model": "meta-llama/llama-4-scout-17b-16e-instruct"},'
+        ' "stt_binding": {"provider": "groq", "model": "whisper-large-v3-turbo"}}',
+        encoding="utf-8",
+    )
+    s = config.load_settings()
+    assert s["bindings"]["manager"]["model"] == "qwen/qwen3.8-27b"
+    assert s["vision_binding"]["model"] == "qwen/qwen3.8-27b"
+    # non-dead model ids are never touched
+    assert s["stt_binding"]["model"] == "whisper-large-v3-turbo"
+
+
+def test_logger_redacts_secrets():
+    from nixie.core.config import redact_secrets
+
+    msg = "call failed key=gsk_ABCDEFGHIJKLMNOP and token: 1234567890:AAbbcc...longsecretstuff"
+    out = redact_secrets(msg)
+    assert "gsk_ABCDEFGHIJKLMNOP" not in out
+    assert "1234567890:AAbbcc" not in out
+    assert "REDACTED" in out
+    # harmless text stays intact
+    assert redact_secrets("sab normal hai") == "sab normal hai"
+
+
+def test_stale_running_tasks_marked_interrupted(tmp_path):
+    """Startup recovery: crash leftovers must never stay 'running' forever."""
+    store = Store(tmp_path / "stale.db")
+    t1 = store.create_task("stale task", "manager")   # left as 'running'
+    t2 = store.create_task("fresh task", "manager")
+    store.finish_task(t2, "ok", [], [])
+    healed = store.clear_stale_running()
+    assert healed == 1
+    assert store.get_task(t1)["status"] == "interrupted"
+    assert store.get_task(t2)["status"] == "done"  # finished work untouched
+    # second run heals nothing new
+    assert store.clear_stale_running() == 0
+
+
+def test_finish_task_status_and_cancel(tmp_path):
+    store = Store(tmp_path / "s2.db")
+    t = store.create_task("x", "coder")
+    store.finish_task(t, "boom", [], [], status="failed")
+    assert store.get_task(t)["status"] == "failed"
+    t2 = store.create_task("y", "coder")
+    assert store.cancel_task(t2) is True
+    assert store.get_task(t2)["status"] == "cancelled"
+
+
+def test_system_info_has_datetime():
+    """'abhi kitna time hua hai' needs real date/time in system_info."""
+    from nixie.tools import TOOLS
+    from nixie.tools.system import system_info
+
+    assert "system_info" in TOOLS
+    res = system_info(None)
+    assert res["ok"] is True
+    for k in ("date", "time", "weekday", "iso_time", "timezone"):
+        assert res.get(k), f"system_info missing {k}"
+    # date looks like a real local date
+    assert len(res["date"]) == 10 and res["date"][4] == "-"
+    assert ":" in res["time"]
+
+
+def test_pywebview_start_kwargs():
+    """The desktop window must start with localStorage alive (private_mode
+    off + persistent storage) — and icon goes to start(), not create_window."""
+    from nixie.cli import _pywebview_start_kwargs
+
+    kw = _pywebview_start_kwargs(None)
+    assert kw["private_mode"] is False
+    assert kw["storage_path"].endswith("webview")
+    assert "icon" not in kw  # no icon file present → no kwarg
+    kw2 = _pywebview_start_kwargs("/tmp/icon.png")
+    assert kw2["icon"] == "/tmp/icon.png"
+
+
+@pytest.mark.asyncio
+async def test_agent_out_of_steps_is_partial_not_ok():
+    """max_steps exhaustion must report ok=False + partial=True (the old
+    behaviour returned ok=True and lied about finishing)."""
+    from types import SimpleNamespace
+
+    from nixie.core.agent import BaseAgent
+
+    class _Bus:
+        async def emit(self, *a, **k):
+            pass
+
+    class _Store:
+        def add_interaction(self, *a, **k):
+            pass
+
+    class _Learner:
+        def memory_context(self, *a, **k):
+            return ""
+
+    class _Prov:
+        has_key = True
+
+        async def chat(self, *a, **k):
+            # never a final answer, never tool calls → runs out of steps
+            return SimpleNamespace(tool_calls=[], text="", assistant_msg={})
+
+    class _Ctx(SimpleNamespace):
+        pass
+
+    ctx = _Ctx(
+        task_id=1, depth=0, settings={}, store=_Store(), bus=_Bus(),
+        learner=_Learner(), providers=None, approvals=None, orchestrator=None,
+    )
+    ctx.providers = SimpleNamespace(get=lambda name: _Prov())
+    ctx.settings = {"bindings": {"t": {"provider": "groq", "model": "m"}}, "default_provider": "groq"}
+
+    agent = BaseAgent("t", "T", "x", "r", "sys", tools=[], max_steps=2)
+    res = await agent.run("do something", ctx)
+    assert res.ok is False
+    assert res.partial is True
+    assert res.error == "ran_out_of_steps"
+
+
+@pytest.mark.asyncio
+async def test_agent_empty_reply_keeps_trying():
+    """A reasoning model returning empty content once must not end the loop —
+    the next non-empty reply wins."""
+    from types import SimpleNamespace
+
+    from nixie.core.agent import BaseAgent
+
+    class _Bus:
+        async def emit(self, *a, **k):
+            pass
+
+    class _Store:
+        def add_interaction(self, *a, **k):
+            pass
+
+    class _Learner:
+        def memory_context(self, *a, **k):
+            return ""
+
+    replies = [
+        SimpleNamespace(tool_calls=[], text="", assistant_msg={}),  # gpt-oss hiccup
+        SimpleNamespace(tool_calls=[], text="the real answer", assistant_msg={}),
+    ]
+
+    class _Prov:
+        has_key = True
+
+        async def chat(self, *a, **k):
+            return replies.pop(0)
+
+    ctx = SimpleNamespace(
+        task_id=1, depth=0, store=_Store(), bus=_Bus(), learner=_Learner(),
+        providers=SimpleNamespace(get=lambda name: _Prov()),
+        settings={"bindings": {"t": {"provider": "groq", "model": "m"}}, "default_provider": "groq"},
+    )
+    agent = BaseAgent("t", "T", "x", "r", "sys", tools=[], max_steps=4)
+    res = await agent.run("hi", ctx)
+    assert res.ok is True
+    assert res.reply == "the real answer"
