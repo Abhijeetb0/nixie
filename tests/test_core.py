@@ -1163,7 +1163,7 @@ def test_plan_validation_rejects_bad_plans():
     assert _validate_plan([{"id": "s1", "agent": "coder", "task": "t", "depends_on": ["nope"]}]) != ""
     # dependency cycle: s1 → s2 → s1
     assert _validate_plan([
-        {"id": "s1", "agent": "coder", "task": "t", "depends_on": ["s2"]},
+        {"id": "s1", "agent": "coder", "task": "t", "follows": ["s2"]},
         {"id": "s2", "agent": "coder", "task": "t", "depends_on": ["s1"]},
     ]) != ""
     # a valid plan passes
@@ -1698,7 +1698,7 @@ async def test_web_tool_ttl_cache():
         assert calls["ddgs"] == 1, "identical searches must not re-hit DuckDuckGo"
 
         s1 = await sc.web_scrape(ctx=ctx, url="https://example.com/a")
-        s2 = await sc.web_scrape(ctx=ctx, url="https_url_placeholder")  # placeholder, fixed below
+        s2 = await sc.web_scrape(ctx=ctx, url="https://example.com/a")
         assert s1["ok"] and s2.get("cached") is True
         assert calls["fetch"] == 1, "identical scrapes must not re-fetch the URL"
     finally:
