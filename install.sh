@@ -14,6 +14,17 @@ echo "  ╰──┬╱╲┬─────────────────
 echo -e "${NC}"
 
 need() { command -v "$1" >/dev/null 2>&1; }
+REPO_DIR="$(cd "$(dirname "$0")" && pwd)"
+
+# ── 0. outer-venv guard ─────────────────────────────────────
+# Nested venv confusion: .venv banane se pehle parent venv active ho to
+# pip galat jagah install karta hai aur `command not found: nixie` milta hai.
+if [ -n "$VIRTUAL_ENV" ]; then
+    echo -e "${YELLOW}⚠ ek virtual environment already active hai:${NC} $VIRTUAL_ENV"
+    echo "  pehle 'deactivate' karo, phir install.sh chalao (nested venv confusion)"
+    read -rp "  phir bhi continue karein? [y/N] " -n 1 -r; echo
+    case "$REPLY" in [yY]*) ;; *) echo "theek hai — deactivate karke wapas aana!"; exit 1 ;; esac
+fi
 
 # ── 1. python check ──────────────────────────────────────────
 if ! need python3; then
@@ -31,14 +42,25 @@ if [ "$PYV" -lt 310 ]; then
 fi
 echo -e "${GREEN}✓${NC} $(python3 --version)"
 
-# ── 2. venv + deps ───────────────────────────────────────────
+# ── 2. venv + deps ───────────────────────────────────────
+# Linux + system GTK: a plain venv HIDES the system's gi/Gtk/WebKit2 from
+# pywebview (WebViewException: You must have either QT or GTK…). When the
+# system python has them, the venv shares system site-packages so the
+# desktop window engine keeps working.
+VENV_FLAGS=""
+if [ "$(uname)" = "Linux" ] && python3 -c "import gi; gi.require_version('WebKit2','4.1'); from gi.repository import Gtk, WebKit2" 2>/dev/null; then
+    VENV_FLAGS="--system-site-packages"
+    echo -e "${CYAN}→ system GTK + WebKit2 mila — venv usse share karega (desktop window ke liye)${NC}"
+fi
 if [ ! -d .venv ]; then
     echo -e "${CYAN}→ virtual environment bana raha hun…${NC}"
-    if ! python3 -m venv .venv 2>/dev/null; then
+    if ! python3 -m venv $VENV_FLAGS .venv 2>/dev/null; then
         echo -e "${YELLOW}⚠ venv fail hua — python3-venv install karo:${NC}"
         echo "  sudo apt install python3-venv   (Debian/Ubuntu)"
         exit 1
     fi
+elif [ -n "$VENV_FLAGS" ]; then
+    echo -e "${YELLOW}ℹ purana .venv system GTK se share nahi karta${NC} — desktop window ke liye: rm -rf .venv && bash install.sh"
 fi
 # shellcheck disable=SC1091
 source .venv/bin/activate
@@ -47,6 +69,13 @@ pip install --upgrade pip wheel --quiet
 pip install -r requirements.txt --quiet
 pip install -e . --quiet
 echo -e "${GREEN}✓ dependencies ready${NC}"
+
+# ── 2b. app icons (optional — repo ships without binaries, generate locally)
+if [ ! -f "$REPO_DIR/nixie/assets/icons/nixie-icon.png" ]; then
+    echo -e "${CYAN}→ app icon generate kar raha hun…${NC}"
+    (cd "$REPO_DIR" && .venv/bin/python nixie/assets/icons/make_icons.py) \
+        || echo -e "${YELLOW}⚠ icon skip — window default icon se chalega${NC}"
+fi
 
 # ── 3. chromium (Nixie ka apna browser) ─────────────────────
 echo -e "${CYAN}→ Chromium browser download ho raha hai…${NC}"
@@ -66,7 +95,7 @@ else
     echo "  (Nixie phir bhi browser me chalegi: nixie start)"
 fi
 
-# ── 4. .env + API key ─────────────────────────────────────────
+# ── 4. .env + API key ─────────────────────────────────────
 if [ ! -f .env ]; then
     cp .env.example .env
     echo -e "${GREEN}✓${NC} .env banaya (examples se)"
@@ -101,8 +130,7 @@ PYEOF
     fi
 fi
 
-# ── 5. desktop shortcut (app icon ke saath) ─────────────────
-REPO_DIR="$(cd "$(dirname "$0")" && pwd)"
+# ── 5. desktop shortcut (app icon ke saath) ─────────────
 ICON="$REPO_DIR/nixie/assets/icons/nixie-icon.png"
 if [ "$(uname)" = "Darwin" ]; then
     # macOS: ~/Applications me .app bundle
@@ -151,7 +179,7 @@ DESKTOP
     echo -e "${GREEN}✓ app icon install: applications menu me 'Nixie'${NC}"
 fi
 
-# ── 6. health check ───────────────────────────────────────────
+# ── 6. health check ─────────────────────────────────────
 echo ""
 nixie doctor || true
 

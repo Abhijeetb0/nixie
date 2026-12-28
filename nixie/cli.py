@@ -41,6 +41,97 @@ def _cmd_start(args):
         print("\nbye bye~ 👋")
 
 
+def _gtk_media_permission_hook():
+    """Linux desktop app: enable WebKit2 media-stream + handle the
+    permission-request signal so the mic works inside pywebview/WebKit2GTK.
+
+    pywebview's GTK backend never touches these settings, so getUserMedia()
+    always died with NotAllowedError and voice could never work in the app.
+    We walk the GTK widget tree after the window exists, enable media on
+    every WebKit2.WebView and allow mic requests ONLY for the local Nixie
+    origin (127.0.0.1/localhost) — remote origins are denied. Non-GTK
+    platforms (macOS/Windows) simply skip this hook."""
+    try:
+        import gi
+
+        try:
+            gi.require_version("WebKit2", "4.1")  # same order pywebview tries
+        except Exception:
+            gi.require_version("WebKit2", "4.0")
+        from gi.repository import GLib, Gtk, WebKit2
+    except Exception:
+        return  # not Linux/GTK — nothing to do
+
+    def _allow_local_mic(webview, req):
+        try:
+            uri = (webview.get_uri() or "").lower()
+            host = uri.split("//", 1)[-1].split("/", 1)[0].split(":")[0]
+            if host in ("127.0.0.1", "localhost", "::1"):
+                req.allow()
+            else:
+                req.deny()
+        except Exception:
+            req.deny()
+        return True
+
+    def _find_webviews(widget, found):
+        if isinstance(widget, WebKit2.WebView):
+            found.append(widget)
+        for child in (widget.get_children() if hasattr(widget, "get_children") else []):
+            _find_webviews(child, found)
+        return found
+
+    def _hook():
+        try:
+            for win in Gtk.Window.list_toplevels():
+                for wv in _find_webviews(win, []):
+                    try:
+                        st = wv.get_settings()
+                        st.set_enable_media_stream(True)
+                        st.set_enable_webaudio(True)
+                        st.set_media_playback_requires_user_gesture(False)
+                    except Exception:
+                        pass
+                    try:
+                        wv.connect("permission-request", _allow_local_mic)
+                    except Exception:
+                        pass
+            return False  # one-shot once found
+        except Exception:
+            return True  # window not up yet — try again on the next tick
+
+    # poll every 250ms for up to ~20s until the window + webview exist
+    ticks = {"n": 0}
+
+    def _poll():
+        ticks["n"] += 1
+        return _hook() if ticks["n"] <= 80 else False
+
+    try:
+        GLib.timeout_add(250, _poll)
+    except Exception:
+        pass
+
+
+def _pywebview_start_kwargs(icon) -> dict:
+    """The exact kwargs for webview.start() — separate so tests can check
+    them without launching a GUI.
+
+    private_mode=False + storage_path: WebKit2GTK 2.52 defaults pywebview to
+    private_mode=True, which REMOVES localStorage entirely — the dashboard
+    then dies with 'Can't find variable: localStorage' before it renders.
+    With these two flags the profile persists in ~/.nixie/webview."""
+    from .core.config import nixie_home
+
+    kwargs = {
+        "private_mode": False,
+        "storage_path": str(nixie_home() / "webview"),
+    }
+    if icon:
+        kwargs["icon"] = icon
+    return kwargs
+
+
 def _cmd_app(args):
     """Launch Nixie as a desktop app window (pywebview). Falls back to the
     browser if pywebview isn't installed."""
@@ -81,10 +172,10 @@ def _cmd_app(args):
             width=1440,
             height=900,
             min_size=(980, 640),
-            icon=icon,
             background_color="#070b12",
         )
-        webview.start()  # blocks until the window closes
+        _gtk_media_permission_hook()  # mic + localStorage need this on Linux
+        webview.start(**_pywebview_start_kwargs(icon))  # blocks until closed
         server.should_exit = True
         print("\napp band ho gaya — bye bye~ 👋")
     except ImportError:
