@@ -289,7 +289,9 @@ class Store:
 
     def list_feedback(self, limit: int = 50) -> list[dict]:
         with self.lock:
-            rows = self.conn.execute("SELECT * FROM feedback ORDER BY id DESC LIMIT ?", (int(limit),)).fetchall()
+            rows = self.conn.execute(
+                "SELECT * FROM feedback ORDER BY id DESC LIMIT ?", (int(limit),)
+            ).fetchall()
             return [dict(r) for r in rows]
 
     def close(self) -> None:
