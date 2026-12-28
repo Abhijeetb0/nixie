@@ -2,19 +2,26 @@
 // Say "Hey Nixie" / "Hello Nixie" / "Nixie" — Nixie wakes, listens to your
 // sentence, sends it to the crew, and speaks the answer back. She keeps
 // listening for follow-ups until you say "so jao"/"sleep"/"stop listening".
-// Uses the browser's Web Speech API (Chrome/Edge/pywebview).
+//
+// Two engines, same behaviour:
+// 1. Browser Web Speech API (Chrome/Edge/pywebview) when available.
+// 2. SERVER VAD + Whisper (Phase 4): anywhere else — Firefox, WebKit2 — the
+//    server runs an energy-VAD mic loop, transcribes each utterance and
+//    pushes `wake_transcript` events over the websocket. Works everywhere.
 import { toast, safeStorage } from "./api.js";
+import { on } from "./ws.js";
 
 const WAKE_RE = /\b(?:hey|hello|hi|aye|oye)?\s*nixie\b/i;
 const SLEEP_RE = /\b(?:so\s+jao|sleep|stop\s+listening|band\s+karo|chup\s+ho\s+jao|that'?s all|bas)\b/i;
 
 export function voiceSupported() {
-  return Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
+  // server-side VAD + Whisper makes wake work in EVERY browser now
+  return Boolean(window.SpeechRecognition || window.webkitSpeechRecognition) || true;
 }
 
 export function initVoice({ onVoiceMessage, onStateChange }) {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SR) return { supported: false, enabled: false, toggle: () => {} };
+  const useServerVAD = !SR;
 
   let enabled = false;
   let awake = false; // false = listening for wake word, true = capturing command
@@ -34,33 +41,7 @@ export function initVoice({ onVoiceMessage, onStateChange }) {
     onStateChange && onStateChange(s);
   }
 
-  function startRec() {
-    if (!enabled) return;
-    try {
-      rec = new SR();
-      rec.continuous = true;
-      rec.interimResults = true;
-      rec.lang = "en-IN";
-      rec.onresult = (e) => {
-        for (let i = e.resultIndex; i < e.results.length; i++) {
-          const r = e.results[i];
-          if (r.isFinal) handleFinal(r[0].transcript.trim());
-        }
-      };
-      rec.onerror = (e) => {
-        if (e.error === "not-allowed") {
-          toast("🎤 Mic permission denied — browser me allow karo", "err");
-          disable();
-        }
-      };
-      rec.onend = () => {
-        // Chrome stops after a pause — restart while enabled
-        if (enabled) setTimeout(() => startRec(), 350);
-      };
-      rec.start();
-    } catch (_) { /* already started */ }
-  }
-
+  // ────────────────────────── shared utterance handling (both engines)
   function handleFinal(text) {
     if (!text || busy) return;
     if (!awake) {
@@ -104,19 +85,78 @@ export function initVoice({ onVoiceMessage, onStateChange }) {
     }
   }
 
+  // ────────────────────────── engine 1: browser SpeechRecognition
+  function startRec() {
+    if (!enabled || useServerVAD) return;
+    try {
+      rec = new SR();
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.lang = "en-IN";
+      rec.onresult = (e) => {
+        for (let i = e.resultIndex; i < e.results.length; i++) {
+          const r = e.results[i];
+          if (r.isFinal) handleFinal(r[0].transcript.trim());
+        }
+      };
+      rec.onerror = (e) => {
+        if (e.error === "not-allowed") {
+          toast("🎤 Mic permission denied — browser me allow karo", "err");
+          disable();
+        }
+      };
+      rec.onend = () => {
+        // Chrome stops after a pause — restart while enabled
+        if (enabled) setTimeout(() => startRec(), 350);
+      };
+      rec.start();
+    } catch (_) { /* already started */ }
+  }
+
+  // ────────────────────────── engine 2: server VAD + Whisper (universal)
+  on("wake_transcript", (e) => {
+    if (enabled) handleFinal((e.text || "").trim());
+  });
+  on("wake_error", (e) => {
+    if (!enabled) return;
+    toast("🎤 wake loop error: " + (e.error || "mic unavailable"), "err");
+    disable();
+  });
+
+  async function serverWakeStart() {
+    try {
+      await fetch("/api/voice/wake/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+    } catch (e) {
+      toast("wake loop start failed: " + e.message, "err");
+    }
+  }
+
+  function serverWakeStop() {
+    fetch("/api/voice/wake/stop", { method: "POST" }).catch(() => {});
+  }
+
+  // ────────────────────────── enable / disable
   function enable() {
     enabled = true;
     awake = false;
     setState("on");
-    startRec();
-    toast("🎤 Wake word ON — bolo 'Hey Nixie' ya 'Hello Nixie'", "ok", 5000);
+    if (useServerVAD) serverWakeStart();
+    else startRec();
+    toast(useServerVAD
+      ? "🎤 Wake word ON (server VAD + Whisper) — bolo 'Hey Nixie'"
+      : "🎤 Wake word ON — bolo 'Hey Nixie' ya 'Hello Nixie'", "ok", 5000);
   }
 
   function disable() {
     enabled = false;
     awake = false;
     setState("off");
-    try { rec && rec.stop(); } catch (_) {}
+    if (useServerVAD) serverWakeStop();
+    else try { rec && rec.stop(); } catch (_) {}
     const chipEl = document.getElementById("wake-chip");
     if (chipEl) chipEl.classList.add("hidden");
     toast("🔇 Wake word off");
@@ -138,5 +178,11 @@ export function initVoice({ onVoiceMessage, onStateChange }) {
     document.addEventListener("click", kick, { once: true });
   }
 
-  return { supported: true, get enabled() { return enabled; }, toggle, enable, disable, setBusy: (b) => { busy = b; } };
+  return {
+    supported: true,
+    engine: useServerVAD ? "server" : "browser",
+    get enabled() { return enabled; },
+    toggle, enable, disable,
+    setBusy: (b) => { busy = b; },
+  };
 }

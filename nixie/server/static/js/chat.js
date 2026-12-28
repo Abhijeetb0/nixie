@@ -4,9 +4,12 @@ import { on } from "./ws.js";
 import { t } from "./i18n.js";
 
 let ttsOn = true;
+let autoSend = true; // voice transcript auto-sends (settings.tts.auto_send)
 let pendingFiles = [];
 let recording = false;
+let nativeRec = false; // server-side native recording active (mic fallback)
 let mediaRecorder = null;
+let currentAudio = null; // the audio element currently playing (stoppable)
 let currentBubble = null; // {el, chipsEl, toolChips: Map, agents: Map}
 
 export function initChat(onAgentSwitch) {
@@ -56,7 +59,29 @@ export function initChat(onAgentSwitch) {
     }).catch(() => {});
     toast(ttsOn ? "🔊 Voice on" : "🔇 Voice off");
   });
-  api("/api/settings").then((s) => setTts((s.settings?.tts || {}).enabled !== false)).catch(() => {});
+  api("/api/settings").then((s) => {
+    const tts = s.settings?.tts || {};
+    setTts(tts.enabled !== false);
+    setAutoSend(tts.auto_send !== false);
+  }).catch(() => {});
+
+  // ── voice auto-send toggle (transcript sends immediately vs fills the input)
+  const autoBtn = $("voice-auto");
+  function setAutoSend(v) {
+    autoSend = !!v;
+    if (autoBtn) {
+      autoBtn.classList.toggle("on", autoSend);
+      autoBtn.title = autoSend ? "Voice auto-send ON" : "Voice auto-send OFF";
+    }
+  }
+  if (autoBtn) autoBtn.addEventListener("click", () => {
+    setAutoSend(!autoSend);
+    api("/api/settings", {
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tts: { auto_send: autoSend } }),
+    }).catch(() => {});
+    toast(autoSend ? "⚡ Voice auto-send on" : "✋ Auto-send off — transcript input me aayega");
+  });
 
   $("chat-clear").addEventListener("click", () => {
     messages.innerHTML = `<div class="empty-note">${t("chat.empty")}</div>`;
@@ -136,8 +161,9 @@ export function initChat(onAgentSwitch) {
       const res = await api("/api/chat", { method: "POST", body: fd });
       finishBubble(currentBubble, res, av);
       if (res.ok !== false && (ttsOn || voice)) {
+        // ttsOn speaks TYPED replies too — not just voice ones
         if (res.audio_url) playAudio(res.audio_url);
-        else if (voice) speak(res.reply);
+        else if (res.reply) speak(res.reply);
       }
     } catch (err) {
       finishBubble(currentBubble, { reply: `⚠️ ${err.message}`, ok: false, tool_calls: [] }, av, true);
@@ -192,12 +218,24 @@ export function initChat(onAgentSwitch) {
     const dots = bubble.el.querySelector(".thinking-dots");
     if (dots) dots.remove();
     const modelBits = [res.model, res.provider].filter(Boolean).join(" · ");
+    const meta = bubble.el.querySelector(".msg-meta");
     if (modelBits) {
-      const meta = bubble.el.querySelector(".msg-meta");
       const m = document.createElement("span");
       m.className = "model";
       m.textContent = modelBits;
       meta.appendChild(m);
+    }
+    // 🔊 speak this reply (click again to stop)
+    if (res.reply && !isError) {
+      const sp = document.createElement("button");
+      sp.className = "speak-btn";
+      sp.title = "Read this out loud";
+      sp.textContent = "🔊";
+      sp.addEventListener("click", () => {
+        if (sp.classList.contains("playing")) { stopSpeaking(); return; }
+        speak(res.reply, sp);
+      });
+      meta.appendChild(sp);
     }
     const body = document.createElement("div");
     body.textContent = res.reply || (isError ? "error" : "(no reply)");
@@ -297,9 +335,13 @@ export function initChat(onAgentSwitch) {
     liveStatus.innerHTML = `<div class="spinner"></div><div>${html}</div>`;
   }
 
-  // ────────────────────────── voice recording (push to talk)
+  // ────────────────────────── voice recording (push to talk + native fallback)
   async function toggleMic() {
-    if (recording) { mediaRecorder?.stop(); return; }
+    if (recording) {
+      if (nativeRec) { stopNative(); return; }
+      mediaRecorder?.stop();
+      return;
+    }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       mediaRecorder = new MediaRecorder(stream);
@@ -321,8 +363,7 @@ export function initChat(onAgentSwitch) {
           const fd = new FormData();
           fd.append("file", blob, `voice.${ext}`);
           const res = await api("/api/voice/transcribe", { method: "POST", body: fd });
-          input.value += (input.value ? " " : "") + res.text;
-          input.focus();
+          handleTranscript(res.text);
         } catch (e) { toast(e.message, "err"); }
       };
       mediaRecorder.start();
@@ -330,32 +371,107 @@ export function initChat(onAgentSwitch) {
       $("btn-mic").classList.add("rec");
       toast("🎙 bolna shuru karo… dabao = stop");
     } catch (e) {
-      toast("Mic not available: " + e.message, "err");
+      // browser mic denied/unavailable (pywebview/WebKit2 often refuses) —
+      // fall back to the SERVER recording natively (sounddevice/arecord)
+      startNative();
     }
+  }
+
+  async function startNative() {
+    try {
+      await api("/api/voice/record/start", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
+      });
+      nativeRec = true;
+      recording = true;
+      $("btn-mic").classList.add("rec");
+      toast("🎙 native mic recording… click = stop");
+    } catch (e) {
+      toast("Mic unavailable: " + e.message, "err");
+    }
+  }
+
+  async function stopNative() {
+    nativeRec = false;
+    recording = false;
+    $("btn-mic").classList.remove("rec");
+    try {
+      const r = await api("/api/voice/record/stop", { method: "POST" });
+      const blob = await (await fetch(r.audio_url)).blob();
+      if (blob.size < 800) { toast("🎙 recording too short", "err"); return; }
+      toast("🎙 transcribing…");
+      const fd = new FormData();
+      fd.append("file", blob, "voice.wav");
+      const res = await api("/api/voice/transcribe", { method: "POST", body: fd });
+      handleTranscript(res.text);
+    } catch (e) {
+      toast(e.message, "err");
+    }
+  }
+
+  function handleTranscript(text) {
+    const clean = (text || "").trim();
+    if (!clean) return;
+    if (autoSend) { input.value = clean; send(true); }
+    else { input.value += (input.value ? " " : "") + clean; input.focus(); }
   }
 
   // ────────────────────────── TTS
   function playAudio(url) {
     // media_speak / voice replies come back as a server URL
+    stopSpeaking();
     const audio = new Audio(url);
-    audio.play().catch(() => {});
+    currentAudio = audio;
+    audio.onended = audio.onerror = () => { if (currentAudio === audio) currentAudio = null; };
+    // autoplay errors are NOT swallowed — the user must know why it's silent
+    audio.play().catch(() => toast("🔇 Autoplay blocked — dashboard par click karke dobara try karo", "err"));
   }
 
-  async function speak(text) {
-    if (!text || text.length > 3000) return;
+  function stopSpeaking() {
+    if (currentAudio) {
+      try { currentAudio.pause(); } catch (_) { /* already gone */ }
+      currentAudio = null;
+    }
+    document.querySelectorAll(".speak-btn.playing").forEach((b) => b.classList.remove("playing"));
+  }
+
+  async function speak(text, btn = null) {
+    if (!text) return;
+    stopSpeaking();
     try {
       const res = await fetch("/api/tts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text }),
       });
-      if (!res.ok) return;
+      if (!res.ok) {
+        toast("🔇 TTS failed (server offline voice missing?)", "err");
+        return;
+      }
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const audio = new Audio(url);
-      audio.onended = () => URL.revokeObjectURL(url); // don't leak blobs
-      audio.play().catch(() => URL.revokeObjectURL(url));
-    } catch (_) { /* silent */ }
+      currentAudio = audio;
+      if (btn) btn.classList.add("playing");
+      audio.onended = () => {
+        URL.revokeObjectURL(url);
+        if (currentAudio === audio) currentAudio = null;
+        btn && btn.classList.remove("playing");
+      };
+      audio.onerror = () => {
+        URL.revokeObjectURL(url);
+        if (currentAudio === audio) currentAudio = null;
+        btn && btn.classList.remove("playing");
+      };
+      audio.play().catch(() => {
+        URL.revokeObjectURL(url);
+        if (currentAudio === audio) currentAudio = null;
+        btn && btn.classList.remove("playing");
+        toast("🔇 Autoplay blocked — dashboard par click karke dobara try karo", "err");
+      });
+    } catch (e) {
+      toast("🔇 TTS failed: " + (e.message || e), "err");
+    }
   }
 
   function setTts(on) {
@@ -414,6 +530,8 @@ export function initChat(onAgentSwitch) {
     setAgent: (key) => (select.value = key),
     getAgent: () => select.value,
     setTts,
+    setAutoSend,
+    stopSpeaking,
     // used by the wake-word loop: fills input, sends with voice reply
     sendVoice: (text) => { input.value = text; return send(true); },
   };
