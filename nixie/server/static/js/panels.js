@@ -663,6 +663,14 @@ export function renderSettings(settings, providers, agents, callbacks = {}) {
   shell.onchange = () =>
     api("/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ shell_mode: shell.value }) });
 
+  // task routing — auto | planned | direct
+  const routing = document.getElementById("set-routing");
+  if (routing) {
+    routing.value = s.routing_mode || "auto";
+    routing.onchange = () =>
+      api("/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ routing_mode: routing.value }) });
+  }
+
   document.getElementById("set-headless").checked = s.browser_headless !== false;
   document.getElementById("set-headless").onchange = (e) =>
     api("/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ browser_headless: e.target.checked }) });
