@@ -123,7 +123,7 @@ REFLECT_SYSTEM = """You are the memory extraction engine of an AI assistant call
 Given a short task transcript, extract DURABLE memories about the user — things that will
 still matter next week (preferences, facts about them, their setup, feedback).
 Rules:
-- Output ONLY a JSON array (no prose, no code fences) — items look like: [{'kind': 'fact', 'key': 'label', 'value': 'one sentence', 'importance': 2}] but with real JSON double quotes in your output
+- Output ONLY a JSON array (no prose, no code fences) — items look like: [{"kind": "fact", "key": "label", "value": "one sentence", "importance": 2}]
 - kind must be one of: preference | fact | skill
 - Max 4 items. Skip anything that is not durable or not about the user or their machine.
 - If nothing durable, output []"""

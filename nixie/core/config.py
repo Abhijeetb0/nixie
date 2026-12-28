@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import json
+import logging
+import logging.handlers
 import os
+import re
 from pathlib import Path
 
 APP_NAME = "Nixie"
@@ -118,10 +121,9 @@ BUILTIN_PROVIDERS: dict[str, dict] = {
         "base_url": "https://api.groq.com/openai/v1",
         "key_env": "GROQ_API_KEY",
         "models": [
-            "llama-3.3-70b-versatile",
-            "llama-3.1-8b-instant",
-            "openai/gpt-oss-120b",
-            "openai/gpt-oss-20b",
+            "qwen/qwen3.8-27b",       # chat + tools + vision — the daily driver
+            "openai/gpt-oss-120b",    # chat + tools (no vision)
+            "openai/gpt-oss-20b",     # careful: spends tokens on reasoning
         ],
     },
     "openai": {
@@ -167,21 +169,32 @@ BUILTIN_PROVIDERS: dict[str, dict] = {
 }
 
 
+DEAD_GROQ_MODELS: dict[str, str] = {
+    # Models Groq removed/deprecated — every one of these returns HTTP 404
+    # (verified live, Dec 2026). Bindings still pointing at them are swapped
+    # to a verified live model on load so old settings.json files heal
+    # themselves instead of failing every task.
+    "llama-3.3-70b-versatile": "qwen/qwen3.8-27b",
+    "llama-3.1-8b-instant": "qwen/qwen3.8-27b",
+    "meta-llama/llama-4-scout-17b-16e-instruct": "qwen/qwen3.8-27b",
+}
+
+
 # ------------------------------------------------------------------ settings
 DEFAULT_SETTINGS: dict = {
     "default_provider": "groq",
     "bindings": {
-        "manager": {"provider": "groq", "model": "llama-3.3-70b-versatile"},
-        "coder": {"provider": "groq", "model": "llama-3.3-70b-versatile"},
-        "writer": {"provider": "groq", "model": "llama-3.3-70b-versatile"},
-        "scraper": {"provider": "groq", "model": "llama-3.1-8b-instant"},
-        "researcher": {"provider": "groq", "model": "llama-3.3-70b-versatile"},
-        "analyst": {"provider": "groq", "model": "llama-3.3-70b-versatile"},
-        "translator": {"provider": "groq", "model": "llama-3.3-70b-versatile"},
+        "manager": {"provider": "groq", "model": "qwen/qwen3.8-27b"},
+        "coder": {"provider": "groq", "model": "qwen/qwen3.8-27b"},
+        "writer": {"provider": "groq", "model": "qwen/qwen3.8-27b"},
+        "scraper": {"provider": "groq", "model": "qwen/qwen3.8-27b"},
+        "researcher": {"provider": "groq", "model": "qwen/qwen3.8-27b"},
+        "analyst": {"provider": "groq", "model": "qwen/qwen3.8-27b"},
+        "translator": {"provider": "groq", "model": "qwen/qwen3.8-27b"},
     },
-    "vision_binding": {"provider": "groq", "model": "meta-llama/llama-4-scout-17b-16e-instruct"},
+    "vision_binding": {"provider": "groq", "model": "qwen/qwen3.8-27b"},
     "stt_binding": {"provider": "groq", "model": "whisper-large-v3-turbo"},
-    "reflection_binding": {"provider": "groq", "model": "llama-3.1-8b-instant"},
+    "reflection_binding": {"provider": "groq", "model": "qwen/qwen3.8-27b"},
     "tts": {"engine": "edge", "voice": "en-IN-NeerjaNeural", "enabled": True},
     "shell_mode": "full_auto",  # full_auto | smart_gate | always_ask
     "auto_reflect": True,  # learn a little after every task
@@ -189,6 +202,19 @@ DEFAULT_SETTINGS: dict = {
     "screen_monitor": 1,
     "language": "en",  # dashboard language: en | hi
 }
+
+
+def _migrate_dead_models(s: dict) -> None:
+    """Swap bindings that point at Groq models that 404 today. Only Groq
+    bindings carrying a known-dead model are touched — a deliberate custom
+    model id on any provider is always left alone."""
+    for b in list((s.get("bindings") or {}).values()) + [
+        s.get(k) for k in ("vision_binding", "stt_binding", "reflection_binding")
+    ]:
+        if isinstance(b, dict) and b.get("provider", "groq") == "groq":
+            repl = DEAD_GROQ_MODELS.get(str(b.get("model") or ""))
+            if repl:
+                b["model"] = repl
 
 
 def load_settings() -> dict:
@@ -205,6 +231,7 @@ def load_settings() -> dict:
                     s[k] = v
         except Exception:
             pass
+    _migrate_dead_models(s)
     return s
 
 
@@ -221,3 +248,67 @@ def save_settings(new: dict) -> dict:
         json.dumps(current, indent=2, ensure_ascii=False), encoding="utf-8"
     )
     return current
+
+
+# ------------------------------------------------------------------ logging
+# Secret-shaped tokens that must never reach the log file.
+_TOKEN_RE = re.compile(
+    r"\b("
+    r"gsk_[A-Za-z0-9_\-]{8,}"          # Groq
+    r"|sk-[A-Za-z0-9_\-]{8,}"          # OpenAI-style
+    r"|sk_[A-Za-z0-9]{8,}"             # Anthropic-style
+    r"|gh[pousr]_[A-Za-z0-9]{10,}"     # GitHub
+    r"|ntn_[A-Za-z0-9]{10,}"           # Notion
+    r"|xox[baprs]-[A-Za-z0-9\-]{10,}"  # Slack
+    r"|[0-9]{8,10}:[A-Za-z0-9_\-]{30,}"  # Telegram bot tokens
+    r")\b"
+)
+_KEYVAL_RE = re.compile(
+    r"(?i)\b((?:api[_-]?key|token|secret|password|authorization|bearer)"
+    r"[\"']?\s*[:=]\s*[\"']?)([A-Za-z0-9_\-.~+/]{8,})"
+)
+
+
+def redact_secrets(text: str) -> str:
+    """Mask anything that looks like an API key / bot token."""
+    text = _TOKEN_RE.sub(lambda m: m.group(0)[:4] + "…REDACTED", text)
+    return _KEYVAL_RE.sub(lambda m: m.group(1) + "…REDACTED", text)
+
+
+class _RedactingFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            msg = record.getMessage()
+            clean = redact_secrets(msg)
+            if clean != msg:
+                record.msg, record.args = clean, None
+        except Exception:
+            pass
+        return True
+
+
+_LOGGERS: set[str] = set()
+
+
+def get_logger(name: str = "nixie") -> logging.Logger:
+    """Logger writing to logs_dir()/nixie.log (2 MB × 3, rotating), secrets
+    redacted. Safe to call from anywhere; falls back to a no-op logger if
+    the disk isn't writable."""
+    logger = logging.getLogger(name)
+    if name in _LOGGERS:
+        return logger
+    logger.setLevel(logging.INFO)
+    try:
+        handler = logging.handlers.RotatingFileHandler(
+            logs_dir() / "nixie.log", maxBytes=2_000_000, backupCount=3, encoding="utf-8"
+        )
+        handler.setFormatter(
+            logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s", "%Y-%m-%d %H:%M:%S")
+        )
+        handler.addFilter(_RedactingFilter())
+        logger.addHandler(handler)
+        logger.propagate = False
+    except Exception:
+        pass  # logging must never take the app down
+    _LOGGERS.add(name)
+    return logger

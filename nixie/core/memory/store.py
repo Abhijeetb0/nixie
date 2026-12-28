@@ -196,11 +196,16 @@ class Store:
             self.conn.commit()
             return cur.lastrowid
 
-    def finish_task(self, task_id: int, reply: str, tool_calls: list, attachments: list) -> None:
+    def finish_task(
+        self, task_id: int, reply: str, tool_calls: list, attachments: list, status: str = "done"
+    ) -> None:
+        """Finish a task. status: done | failed | cancelled (stale 'running'
+        rows from a crash are marked 'interrupted' at startup instead)."""
         with self.lock:
             self.conn.execute(
-                "UPDATE tasks SET status='done', reply=?, tool_calls=?, attachments=? WHERE id=?",
+                "UPDATE tasks SET status=?, reply=?, tool_calls=?, attachments=? WHERE id=?",
                 (
+                    status if status in ("done", "failed", "cancelled", "interrupted") else "done",
                     reply,
                     json.dumps(tool_calls, ensure_ascii=False)[:60000],
                     json.dumps(attachments, ensure_ascii=False)[:60000],
@@ -208,6 +213,38 @@ class Store:
                 ),
             )
             self.conn.commit()
+
+    def clear_stale_running(self) -> int:
+        """Startup recovery: a 'running' task found at boot can only be a
+        leftover from a crash/force-quit — mark it 'interrupted' so the
+        Requests tab never shows a task stuck in running forever.
+        Returns how many rows were healed."""
+        with self.lock:
+            cur = self.conn.execute(
+                "UPDATE tasks SET status='interrupted', "
+                "reply=CASE WHEN reply='' THEN 'Nixie restart hui thi — ye task adhura reh gaya. "
+                "Dobara try karo!' ELSE reply END "
+                "WHERE status='running'"
+            )
+            self.conn.commit()
+            return cur.rowcount
+
+    def cancel_task(self, task_id: int) -> bool:
+        with self.lock:
+            cur = self.conn.execute(
+                "UPDATE tasks SET status='cancelled' WHERE id=? AND status='running'", (int(task_id),)
+            )
+            self.conn.commit()
+            return cur.rowcount > 0
+
+    def get_task(self, task_id: int) -> dict | None:
+        with self.lock:
+            row = self.conn.execute(
+                "SELECT id, ts, title, agent, status, reply, tool_calls, attachments "
+                "FROM tasks WHERE id=?",
+                (int(task_id),),
+            ).fetchone()
+            return dict(row) if row else None
 
     def list_tasks(self, limit: int = 50) -> list[dict]:
         with self.lock:
@@ -252,9 +289,7 @@ class Store:
 
     def list_feedback(self, limit: int = 50) -> list[dict]:
         with self.lock:
-            rows = self.conn.execute(
-                "SELECT * FROM feedback ORDER BY id DESC LIMIT ?", (int(limit),)
-            ).fetchall()
+            rows = self.conn.execute("SELECT * FROM feedback ORDER BY id DESC LIMIT ?", (int(limit),)).fetchall()
             return [dict(r) for r in rows]
 
     def close(self) -> None:
