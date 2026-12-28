@@ -723,6 +723,34 @@ export function renderSettings(settings, providers, agents, callbacks = {}) {
       });
   }
 
+  // Phase 7: performance presets — routing + budget + timeouts in one click
+  const preset = document.getElementById("set-preset");
+  if (preset) {
+    const PRESETS = {
+      fast:     { routing_mode: "direct",   max_task_tokens: 80000,  subtask_timeout_s: 30, task_timeout_s: 90 },
+      balanced: { routing_mode: "auto",     max_task_tokens: 150000, subtask_timeout_s: 45, task_timeout_s: 120 },
+      deep:     { routing_mode: "planned", max_task_tokens: 250000, subtask_timeout_s: 90, task_timeout_s: 300 },
+    };
+    const applyPreset = (name, save) => {
+      const P = PRESETS[name];
+      if (!P) return;
+      if (save) {
+        api("/api/settings", {
+          method: "PUT", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(P),
+        })
+          .then(() => toast(`⚡ Preset applied: ${name}`))
+          .catch((e) => toast(e.message, "err"));
+      }
+      // reflect the preset in the visible controls immediately
+      if (routing) routing.value = P.routing_mode;
+      if (mt) mt.value = P.max_task_tokens;
+    };
+    // detect the current preset from saved settings
+    preset.value = s.routing_mode === "direct" ? "fast" : s.routing_mode === "planned" ? "deep" : "balanced";
+    preset.onchange = () => applyPreset(preset.value, true);
+  }
+
   // model bindings — every agent + vision/stt/reflection, with searchable
   // model dropdowns and per-binding fallback chains
   buildModelBindings(s, providers, agents);
