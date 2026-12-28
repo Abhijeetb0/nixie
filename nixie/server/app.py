@@ -21,7 +21,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from .. import VERSION
-from ..core.config import nixie_home
+from ..core.config import get_logger, nixie_home
 from ..core.runtime import Runtime
 from . import api
 
@@ -77,6 +77,22 @@ def create_app() -> FastAPI:
     async def lifespan(app: FastAPI):
         app.state.started_at = time.time()
         app.state.access_token = token
+        log = get_logger()
+
+        # startup recovery: any task still marked 'running' can only be a
+        # leftover from a crash/force-quit — mark it interrupted so the
+        # Requests tab never shows zombies like Task #8 stuck forever
+        try:
+            healed = rt.store.clear_stale_running()
+            if healed:
+                log.warning("startup: %d stale 'running' task(s) marked interrupted", healed)
+                await rt.bus.emit(
+                    "tasks_cleaned", count=healed, status="interrupted",
+                    note="restart ke baad adhure tasks interrupt mark kar diye gaye",
+                )
+        except Exception as e:
+            log.warning("startup stale-task cleanup failed: %s", e)
+        log.info("server up (v%s)", VERSION)
 
         # housekeeping: clear old tts-* / upload-* files now and every 6h,
         # so ~/.nixie/cache never grows without bound
@@ -104,6 +120,7 @@ def create_app() -> FastAPI:
 
         yield
 
+        log.info("server shutting down")
         cache_task.cancel()
         if tg_task:
             tg_task.cancel()

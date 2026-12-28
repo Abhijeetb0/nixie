@@ -11,6 +11,7 @@ from dataclasses import dataclass, field, replace
 
 from .agent import AgentResult, BaseAgent
 from .approvals import ApprovalManager
+from .config import get_logger
 from .eventbus import EventBus
 from .llm.registry import ProviderRegistry
 from .memory.learner import Learner
@@ -120,7 +121,7 @@ class Orchestrator:
             self.learner.save_explicit(message)
             notes.append("[Nixie saved this to long-term memory ✦]")
         for a in attachments or []:
-            notes.append(f"[User attached {a['kind']} '{a['name']}']\n{a['summary']}")
+            notes.append(f"[User attached {a['kind']} '{a['name']}]\n{a['summary']}")
         if notes:
             composed = message + "\n\n" + "\n".join(notes)
         session_block = self._session_context(agent_key)
@@ -130,6 +131,7 @@ class Orchestrator:
             )
 
         self.store.add_interaction(task_id, "user", "user", message[:8000])
+        get_logger().info("task_start id=%s agent=%s title=%r", task_id, agent_key, message[:80])
         await self.bus.emit("task_start", task_id=task_id, agent=agent_key, title=message[:80])
         result: AgentResult = await agent.run(composed, ctx)
         self._remember_turn(agent_key, message, result.reply)
@@ -153,6 +155,11 @@ class Orchestrator:
                 for t in all_calls
             ],
             attachments_meta,
+            status="done" if result.ok else "failed",
+        )
+        get_logger().info(
+            "task_done id=%s agent=%s ok=%s partial=%s tools=%d",
+            task_id, agent_key, result.ok, result.partial, len(all_calls),
         )
 
         # ---- learning reflection (fire & forget)
