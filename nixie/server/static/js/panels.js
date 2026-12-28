@@ -838,3 +838,101 @@ export function fmtSize(bytes) {
   if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)}M`;
   return `${(bytes / 1024 ** 3).toFixed(1)}G`;
 }
+
+// ══════════════ Phase 5: Settings health panel (diagnostics + self-repair) ══════════════
+export function initDiagnostics() {
+  const runBtn = document.getElementById("diag-run");
+  const deepBtn = document.getElementById("diag-deep");
+  if (!runBtn) return;
+  runBtn.addEventListener("click", () => runDiagnostics(false));
+  deepBtn.addEventListener("click", () => runDiagnostics(true));
+  const fixBtn = document.getElementById("diag-fix");
+  if (fixBtn) fixBtn.addEventListener("click", confirmRepair);
+}
+
+async function runDiagnostics(deep) {
+  const summary = document.getElementById("diag-summary");
+  const list = document.getElementById("diag-list");
+  const fixBtn = document.getElementById("diag-fix");
+  if (!summary || !list) return;
+  summary.innerHTML = `<div class="spinner" style="width:12px;height:12px;border:2px solid rgba(34,211,238,.25);border-top-color:var(--cyan);border-radius:50%;display:inline-block"></div> checking…`;
+  list.innerHTML = "";
+  if (fixBtn) fixBtn.style.display = "none";
+  try {
+    const res = await api(`/api/diagnostics${deep ? "?deep=1" : ""}`);
+    const s = res.summary || { total: 0, failed: 0, failed_required: 0 };
+    summary.innerHTML = res.ok
+      ? `✅ <b>healthy</b> — ${s.total} checks · ${s.failed} warning(s) · ${esc(res.checked_at || "")}`
+      : `❌ <b>${s.failed_required} required check(s) failing</b> (${s.failed} total) · ${esc(res.checked_at || "")}`;
+    list.innerHTML = "";
+    (res.checks || []).forEach((c) => {
+      const row = document.createElement("div");
+      row.className = "diag-row" + (c.ok ? "" : c.optional ? " warn" : " bad");
+      const mark = c.ok ? "✅" : c.optional ? "⚠️" : "❌";
+      const det = !c.ok && c.detail ? ` — ${esc(c.detail)}` : "";
+      row.innerHTML = `<span class="d-mark">${mark}</span><div class="d-body"><b>${esc(c.label)}</b><span class="muted small">${det}</span></div>`;
+      list.appendChild(row);
+    });
+    if (res.errors && res.errors.length) {
+      const head = document.createElement("div");
+      head.className = "muted small";
+      head.style.margin = "10px 0 4px";
+      head.textContent = `📋 last ${res.errors.length} log error(s):`;
+      list.appendChild(head);
+      res.errors.forEach((e) => {
+        const row = document.createElement("div");
+        row.className = "diag-row bad mono";
+        row.style.fontSize = "10.5px";
+        row.innerHTML = `<span class="d-mark">•</span><div class="d-body">${esc(e.slice(0, 160))}</div>`;
+        list.appendChild(row);
+      });
+    }
+    if (fixBtn) fixBtn.style.display = "inline-flex";
+  } catch (e) {
+    summary.textContent = "❌ " + e.message;
+  }
+}
+
+async function confirmRepair() {
+  // approval gate: list the repairs in a modal, POST approve:true only on confirm
+  let repairs = [];
+  try {
+    repairs = (await api("/api/diagnostics/repair")).repairs || [];
+  } catch (e) { toast(e.message, "err"); return; }
+  const root = document.getElementById("modal-root");
+  if (!root) return;
+  root.innerHTML = `
+    <div class="modal-back">
+      <div class="modal approval-box">
+        <h3>🔧 Self-repair — approve karo</h3>
+        <p class="muted">Ye actions Nixie khud theek karne ke liye chalengi:</p>
+        ${repairs.map((r) => `
+          <div class="diag-row" style="margin:6px 0">
+            <span class="d-mark">🔧</span>
+            <div class="d-body"><b>${esc(r.label)}</b><br><span class="muted small">${esc(r.description)}</span></div>
+          </div>`).join("")}
+        <div class="m-actions">
+          <button class="pill-btn danger" id="rep-deny">Cancel</button>
+          <button class="grad-btn" id="rep-ok">Approve & Repair</button>
+        </div>
+      </div>
+    </div>`;
+  const close = () => (root.innerHTML = "");
+  root.querySelector("#rep-deny").onclick = close;
+  root.querySelector("#rep-ok").onclick = async () => {
+    close();
+    try {
+      const res = await api("/api/diagnostics/repair", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ approve: true, actions: repairs.map((r) => r.id) }),
+      });
+      const ran = res.ran || [];
+      const failed = ran.filter((a) => !(res.results || {})[a]?.ok);
+      toast(failed.length
+        ? `🔧 repair: ${ran.length - failed.length} ok, ${failed.length} failed`
+        : `🔧 ${ran.length} repair(s) done — report refresh ho raha hai`, failed.length ? "err" : "ok");
+      runDiagnostics(false);
+    } catch (e) { toast(e.message, "err"); }
+  };
+}
