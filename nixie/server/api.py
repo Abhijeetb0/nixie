@@ -759,6 +759,39 @@ async def approvals_resolve(request: Request, aid: str, body: dict):
     return {"ok": _rt(request).approvals.resolve(aid, bool(body.get("approve")))}
 
 
+# ------------------------------------------------------------------ diagnostics (Phase 5)
+@router.get("/api/diagnostics")
+async def diagnostics_report(request: Request, deep: int = 0):
+    from ..core import diagnostics as _d
+
+    rt = _rt(request)
+    return await asyncio.to_thread(_d.run_diagnostics, bool(deep), rt.providers if deep else None)
+
+
+@router.get("/api/diagnostics/repair")
+async def diagnostics_repairs_list():
+    from ..core.diagnostics import list_repairs
+
+    return {"repairs": list_repairs()}
+
+
+@router.post("/api/diagnostics/repair")
+async def diagnostics_repair_run(request: Request, body: dict):
+    from ..core import diagnostics as _d
+
+    if not body.get("approve"):
+        # approval gate — the dashboard shows the confirm modal BEFORE this
+        return JSONResponse(
+            {"ok": False, "error": "approval required (send approve: true)",
+             "repairs": _d.list_repairs()},
+            status_code=400,
+        )
+    actions = body.get("actions") or [r["id"] for r in _d.list_repairs()]
+    res = await asyncio.to_thread(_d.self_repair, actions)
+    await _rt(request).bus.emit("self_repair", actions=actions, results=res["results"])
+    return res
+
+
 # ------------------------------------------------------------------ files
 @router.get("/api/fs/list")
 async def fs_list_route(request: Request, path: str = ""):
