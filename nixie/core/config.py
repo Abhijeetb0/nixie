@@ -198,6 +198,9 @@ DEFAULT_SETTINGS: dict = {
         # fails (first "/" splits provider from model, so model ids containing
         # slashes like openai/gpt-oss-120b stay intact)
         "manager": {"provider": "groq", "model": "qwen/qwen3.8-27b", "fallbacks": ["groq/openai/gpt-oss-120b"]},
+        # planner: fast, compact planning — no reasoning models (they burn
+        # tokens on reasoning and sometimes return empty content)
+        "planner": {"provider": "groq", "model": "qwen/qwen3.8-27b", "fallbacks": ["groq/openai/gpt-oss-120b"]},
         "coder": {"provider": "groq", "model": "qwen/qwen3.8-27b", "fallbacks": ["groq/openai/gpt-oss-120b"]},
         "writer": {"provider": "groq", "model": "qwen/qwen3.8-27b", "fallbacks": ["groq/openai/gpt-oss-120b"]},
         "scraper": {"provider": "groq", "model": "qwen/qwen3.8-27b", "fallbacks": ["groq/openai/gpt-oss-20b"]},
@@ -215,6 +218,7 @@ DEFAULT_SETTINGS: dict = {
     "screen_monitor": 1,
     "language": "en",  # dashboard language: en | hi
     "max_task_tokens": 150_000,  # per-task token budget; 0 disables the check
+    "routing_mode": "auto",  # auto | direct | planned — how the manager routes complex tasks
 }
 
 
