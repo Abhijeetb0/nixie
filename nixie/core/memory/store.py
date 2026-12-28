@@ -5,6 +5,7 @@ Tables:
   tasks         every task the crew has handled
   interactions  full transcripts
   feedback      user ratings + comments
+  usage_logs    per-task token usage (Phase 6)
 """
 from __future__ import annotations
 
@@ -50,6 +51,17 @@ CREATE TABLE IF NOT EXISTS feedback(
   rating INTEGER,
   comment TEXT
 );
+CREATE TABLE IF NOT EXISTS usage_logs(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts TEXT,
+  task_id INTEGER,
+  agent TEXT,
+  provider TEXT,
+  model TEXT,
+  prompt_tokens INTEGER DEFAULT 0,
+  completion_tokens INTEGER DEFAULT 0,
+  calls INTEGER DEFAULT 0
+);
 """
 
 MEMORY_KINDS = {"preference", "fact", "skill", "feedback"}
@@ -88,7 +100,7 @@ class Store:
                 )
                 self.conn.execute(
                     "CREATE TRIGGER IF NOT EXISTS memories_au AFTER UPDATE ON memories "
-                    "BEGIN INSERT INTO memory_fts(memory_fts, rowid, value, key) "
+                    "BEGIN INSERT INTO memory_fts(rowid, value, key) "
                     "VALUES('delete', old.id, old.value, old.key); "
                     "INSERT INTO memory_fts(rowid, value, key) VALUES (new.id, new.value, new.key); END;"
                 )
@@ -293,6 +305,79 @@ class Store:
                 "SELECT * FROM feedback ORDER BY id DESC LIMIT ?", (int(limit),)
             ).fetchall()
             return [dict(r) for r in rows]
+
+    # ------------------------------------------------------------ usage (Phase 6)
+    def record_usage(
+        self, task_id: int, agent: str, provider: str, model: str,
+        prompt_tokens: int, completion_tokens: int, calls: int = 0,
+    ) -> None:
+        """One row per finished task with any token spend — powers the Usage
+        tab, `nixie usage` and the chat inline badge."""
+        with self.lock:
+            self.conn.execute(
+                "INSERT INTO usage_logs(ts, task_id, agent, provider, model, "
+                "prompt_tokens, completion_tokens, calls) VALUES (?,?,?,?,?,?,?,?)",
+                (
+                    _now(), int(task_id or 0), agent or "", provider or "", model or "",
+                    int(prompt_tokens or 0), int(completion_tokens or 0), int(calls or 0),
+                ),
+            )
+            self.conn.commit()
+
+    def usage_days(self, days: int = 7) -> list[dict]:
+        """Daily token totals for the last `days` days (date, prompt,
+        completion, calls, tasks) — chart-ready."""
+        with self.lock:
+            rows = self.conn.execute(
+                "SELECT substr(ts,1,10) AS d, SUM(prompt_tokens) p, "
+                "SUM(completion_tokens) c, SUM(calls) n, COUNT(DISTINCT task_id) t "
+                "FROM usage_logs WHERE ts >= datetime('now', ?) "
+                "GROUP BY d ORDER BY d",
+                (f"-{int(days)} days",),
+            ).fetchall()
+        return [
+            {"date": r["d"], "prompt": r["p"] or 0, "completion": r["c"] or 0,
+             "calls": r["n"] or 0, "tasks": r["t"] or 0}
+            for r in rows
+        ]
+
+    def usage_by_model(self, days: int = 7) -> list[dict]:
+        with self.lock:
+            rows = self.conn.execute(
+                "SELECT provider, model, SUM(prompt_tokens) p, SUM(completion_tokens) c, "
+                "SUM(calls) n, COUNT(DISTINCT task_id) t "
+                "FROM usage_logs WHERE ts >= datetime('now', ?) "
+                "GROUP BY provider, model "
+                "ORDER BY (SUM(prompt_tokens) + SUM(completion_tokens)) DESC",
+                (f"-{int(days)} days",),
+            ).fetchall()
+        return [
+            {"provider": r["provider"], "model": r["model"], "prompt": r["p"] or 0,
+             "completion": r["c"] or 0, "calls": r["n"] or 0, "tasks": r["t"] or 0}
+            for r in rows
+        ]
+
+    def usage_by_agent(self, days: int = 7) -> list[dict]:
+        with self.lock:
+            rows = self.conn.execute(
+                "SELECT agent, SUM(prompt_tokens) p, SUM(completion_tokens) c, "
+                "SUM(calls) n, COUNT(DISTINCT task_id) t "
+                "FROM usage_logs WHERE ts >= datetime('now', ?) "
+                "GROUP BY agent ORDER BY (SUM(prompt_tokens) + SUM(completion_tokens)) DESC",
+                (f"-{int(days)} days",),
+            ).fetchall()
+        return [
+            {"agent": r["agent"], "prompt": r["p"] or 0, "completion": r["c"] or 0,
+             "calls": r["n"] or 0, "tasks": r["t"] or 0}
+            for r in rows
+        ]
+
+    def usage_clear(self) -> int:
+        """Wipe the usage history (DELETE /api/usage). Returns rows removed."""
+        with self.lock:
+            cur = self.conn.execute("DELETE FROM usage_logs")
+            self.conn.commit()
+            return cur.rowcount
 
     def close(self) -> None:
         with self.lock:
