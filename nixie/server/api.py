@@ -13,6 +13,7 @@ Security model:
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import sys
@@ -96,7 +97,8 @@ def _safe_fs_path(path: str):
 
 
 # cached TTS files are only ever served by this exact name shape
-_TTS_NAME_RE = re.compile(r"tts-\w+\.mp3")
+# (mp3 from edge-tts/ffmpeg, wav from the espeak-ng offline fallback)
+_TTS_NAME_RE = re.compile(r"tts-\w+\.(?:mp3|wav)")
 
 
 async def _read_capped(f: UploadFile, cap: int = MAX_UPLOAD) -> bytes:
@@ -397,7 +399,77 @@ async def tts_file(name: str):
     path = cache_dir() / name
     if not path.is_file():
         raise HTTPException(404, "not found")
-    return FileResponse(path, media_type="audio/mpeg")
+    media = "audio/wav" if name.endswith(".wav") else "audio/mpeg"
+    return FileResponse(path, media_type=media)
+
+
+# ------------------------------------------------------------------ native mic (Phase 4)
+# When the browser can't getUserMedia (pywebview/WebKit2 on Linux often
+# refuses), the server records natively: sounddevice -> arecord -> ffmpeg.
+@router.get("/api/voice/devices")
+async def voice_devices():
+    from ..core.voice import list_input_devices
+
+    return await asyncio.to_thread(list_input_devices)
+
+
+@router.post("/api/voice/record/start")
+async def voice_record_start(body: dict | None = None):
+    from ..core import voice as _v
+
+    device = (body or {}).get("device")
+    try:
+        return await asyncio.to_thread(_v.start_recording, device)
+    except _v.VoiceError as e:
+        raise HTTPException(409 if "already" in str(e) else 400, str(e))
+
+
+@router.post("/api/voice/record/stop")
+async def voice_record_stop():
+    from ..core import voice as _v
+
+    try:
+        res = await asyncio.to_thread(_v.stop_recording)
+    except _v.VoiceError as e:
+        raise HTTPException(400, str(e))
+    res["audio_url"] = f"/api/voice/file/{Path(res['path']).name}"
+    return res
+
+
+@router.post("/api/voice/wake/start")
+async def voice_wake_start(request: Request, body: dict | None = None):
+    from ..core import voice as _v
+
+    try:
+        return await _v.start_wake(_rt(request), (body or {}).get("device"))
+    except _v.VoiceError as e:
+        raise HTTPException(409, str(e))
+
+
+@router.post("/api/voice/wake/stop")
+async def voice_wake_stop():
+    from ..core import voice as _v
+
+    return await asyncio.to_thread(_v.stop_wake)
+
+
+@router.get("/api/voice/wake")
+async def voice_wake_status():
+    from ..core.voice import wake_running
+
+    return {"running": wake_running()}
+
+
+@router.get("/api/voice/file/{name}")
+async def voice_file(name: str):
+    from ..core.voice import _VOICE_NAME_RE
+
+    if not _VOICE_NAME_RE.fullmatch(name) or "/" in name or ".." in name:
+        raise HTTPException(400, "bad filename")
+    path = cache_dir() / name
+    if not path.is_file():
+        raise HTTPException(404, "not found")
+    return FileResponse(path, media_type="audio/wav")
 
 
 # ------------------------------------------------------------------ screen
