@@ -14,7 +14,7 @@ let OVERVIEW = null;
 let serverStartedAt = null;
 const busyAgents = new Set();
 
-// ────────────────── tabs
+// ────────────────────────── tabs
 const TITLES = {
   dashboard: ["Dashboard", "dash.sub"],
   chat: ["Chat", "chat.sub"],
@@ -42,7 +42,7 @@ function activateTab(name) {
   if (name === "memory") renderSession();
 }
 
-// ────────────────── language toggle
+// ────────────────────────── language toggle
 document.getElementById("lang-toggle").addEventListener("click", async () => {
   const cur = safeStorage.get("nixie-lang") || "en";
   const next = cur === "en" ? "hi" : "en";
@@ -55,7 +55,7 @@ function currentTab() {
   return document.querySelector(".nav-btn.active")?.dataset.tab || "dashboard";
 }
 
-// ────────────────── boot
+// ────────────────────────── boot
 async function boot() {
   applyI18n();
 
@@ -154,7 +154,7 @@ function updateActiveChip() {
   if (a) chip.textContent = a.emoji + " " + a.name.replace(" (Manager)", "");
 }
 
-// ────────────────── voice wake UI
+// ────────────────────────── voice wake UI
 function initVoiceUI(chatApi) {
   const btn = document.getElementById("wake-toggle");
   if (!btn) return;
@@ -258,12 +258,12 @@ function fillAgentSelect() {
   const cur = sel.value || "manager";
   sel.innerHTML = `<option value="manager">🧚 Auto (Manager)</option>` +
     (OVERVIEW?.agents || []).filter((a) => a.key !== "manager" && a.enabled)
-      .map((a) => `<option value="a.key">${a.emoji} ${esc(a.name)}</option>`).join("");
+      .map((a) => `<option value="${a.key}">${a.emoji} ${esc(a.name)}</option>`).join("");
   sel.value = cur;
   if (!sel.value) sel.value = "manager";
 }
 
-// ────────────────── activity feed
+// ────────────────────────── activity feed
 function addFeed(e, silent = false) {
   const feed = document.getElementById("feed");
   if (!feed) return;
