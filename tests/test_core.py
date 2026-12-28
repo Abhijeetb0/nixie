@@ -1097,6 +1097,7 @@ async def test_switch_agent_model_scopes(tmp_path, monkeypatch):
     assert ctx.orchestrator.set == ("coder", "groq", "b")
     assert ctx.settings["bindings"]["coder"]["model"] == "b"  # effective for the rest of this task
 
+    res2 = await switch_agent_model(ctx=ctx, agent="coder", "groq", "c", scope="permanent") if False else None
     res2 = await switch_agent_model(ctx=ctx, agent="coder", provider="groq", model="c", scope="permanent")
     assert res2["ok"] is True
     saved = _json.loads((tmp_path / "settings.json").read_text(encoding="utf-8"))
@@ -1195,7 +1196,7 @@ async def test_plan_and_run_executes_steps_in_parallel():
         async def run_agent(self, key, task, context, ctx):
             calls.append((key, task))
             concurrency["now"] += 1
-                       concurrency["max"] = max(concurrency["max"], concurrency["now"])
+            concurrency["max"] = max(concurrency["max"], concurrency["now"])
             await asyncio.sleep(0.05)
             concurrency["now"] -= 1
             return {"ok": True, "reply": f"result from {key}"}
