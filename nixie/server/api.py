@@ -497,10 +497,19 @@ async def agents_update(request: Request, key: str, body: dict):
         rt.agents.set_enabled(key, bool(body["enabled"]))
     if isinstance(body.get("binding"), dict) and body["binding"].get("model"):
         settings = load_settings()
-        settings.setdefault("bindings", {})[key] = {
-            "provider": body["binding"].get("provider", settings.get("default_provider", "")),
-            "model": body["binding"]["model"],
-        }
+        # preserve the rest of the binding (e.g. fallbacks chain) and only
+        # override what the dashboard actually changed
+        b = dict(settings.get("bindings", {}).get(key) or {})
+        b.update(
+            {
+                "provider": body["binding"].get("provider", settings.get("default_provider", "")),
+                "model": body["binding"]["model"],
+            }
+        )
+        if "fallbacks" in body["binding"]:
+            v = body["binding"]["fallbacks"]
+            b["fallbacks"] = [str(x).strip() for x in v if str(x).strip()] if isinstance(v, list) else []
+        settings.setdefault("bindings", {})[key] = b
         save_settings(settings)
         rt.refresh_settings()
     if any(k in body for k in ("name", "emoji", "role", "system_prompt", "tools")):
@@ -555,12 +564,26 @@ async def providers_test(request: Request, name: str):
 
 
 @router.get("/api/providers/{name}/models")
-async def providers_models(request: Request, name: str):
+async def providers_models(request: Request, name: str, refresh: int = 0):
     rt = _rt(request)
-    p = rt.providers.get(name)
+    reg = rt.providers
+    p = reg.get(name)
     if not p:
         raise HTTPException(404, "no such provider")
-    return {"ok": True, "models": await p.list_models()}
+    if refresh:
+        # live fetch + persist to ~/.nixie/cache/models.json for dropdowns
+        models = await reg.refresh_models(name)
+    else:
+        models = reg.merged_models(name)
+    return {"ok": True, "models": models, "cached_at": reg.models_cached_at(name)}
+
+
+@router.get("/api/models")
+async def models_index(request: Request):
+    """The whole model index (template + cached) — used by the routing UI's
+    searchable dropdowns."""
+    reg = _rt(request).providers
+    return {"models": {p["name"]: reg.merged_models(p["name"]) for p in reg.all()}}
 
 
 # ------------------------------------------------------------------ settings
