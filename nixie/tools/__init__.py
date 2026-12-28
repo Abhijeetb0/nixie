@@ -82,6 +82,6 @@ async def execute(name: str, args: dict, ctx) -> dict:
 
 
 # Import all tool modules so their @tool decorators fire.
-from . import agent_tools, browser, fs, media, notion, scrape, screen, shell, system  # noqa: E402,F401
+from . import agent_tools, browser, fs, media, notion, router_tools, scrape, screen, shell, system  # noqa: E402,F401
 
 __all__ = ["TOOLS", "tool", "schemas_for", "execute"]

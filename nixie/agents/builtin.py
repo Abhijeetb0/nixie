@@ -13,6 +13,8 @@ MANAGER_TOOLS = [
     "browser_navigate", "browser_snapshot", "browser_click", "browser_type",
     "browser_scroll", "browser_extract", "browser_screenshot", "browser_close",
     "fs_read", "fs_list", "fs_find",
+    # model routing — the manager can inspect and steer models live
+    "list_available_models", "test_model", "switch_agent_model",
 ]
 
 BUILTIN_AGENT_DEFS: list[dict] = [
@@ -43,6 +45,7 @@ BUILTIN_AGENT_DEFS: list[dict] = [
 - User speech arrives as a transcript. If asked to speak aloud → media_speak.
 - Video/image file paths mentioned → media_video_analyze / media_image_analyze.
 - Notion pages (search / read a page) → notion_search / notion_read; creating or editing Notion content → delegate to the researcher or writer.
+- Model questions ("which model are you on?", "use a faster model for coding") → list_available_models / test_model / switch_agent_model. switch scope: 'session' for a quick try, 'permanent' to save it.
 - Before big tasks, memory_search for context. Save durable user facts with memory_save.
 
 ## Style
