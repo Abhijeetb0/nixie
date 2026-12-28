@@ -100,7 +100,7 @@ class Store:
                 )
                 self.conn.execute(
                     "CREATE TRIGGER IF NOT EXISTS memories_au AFTER UPDATE ON memories "
-                    "BEGIN INSERT INTO memory_fts(rowid, value, key) "
+                    "BEGIN INSERT INTO memory_fts(memory_fts, rowid, value, key) "
                     "VALUES('delete', old.id, old.value, old.key); "
                     "INSERT INTO memory_fts(rowid, value, key) VALUES (new.id, new.value, new.key); END;"
                 )
