@@ -50,7 +50,6 @@ def outputs_dir() -> Path:
     """Charts, scraped data and other agent outputs."""
     return _sub("outputs")
 
-
 DB_PATH = data_dir() / "nixie.db"
 SETTINGS_PATH = nixie_home() / "settings.json"
 PROVIDERS_PATH = nixie_home() / "providers.json"
@@ -115,6 +114,9 @@ def env(key: str, default: str = "") -> str:
 # Any OpenAI-compatible API works. Add more via the dashboard (Providers tab),
 # or by editing ~/.nixie/providers.json. api_key may be a literal key or
 # "env:SOME_VAR" to reference an environment variable.
+# capabilities: what the provider's models are good at — chat | tools | vision
+# | stt | reasoning | fast | large_context — used for routing hints in the UI
+# and by the manager's model-control tools.
 BUILTIN_PROVIDERS: dict[str, dict] = {
     "groq": {
         "label": "Groq",
@@ -125,12 +127,14 @@ BUILTIN_PROVIDERS: dict[str, dict] = {
             "openai/gpt-oss-120b",    # chat + tools (no vision)
             "openai/gpt-oss-20b",     # careful: spends tokens on reasoning
         ],
+        "capabilities": ["chat", "tools", "vision", "stt", "fast"],
     },
     "openai": {
         "label": "OpenAI",
         "base_url": "https://api.openai.com/v1",
         "key_env": "OPENAI_API_KEY",
         "models": ["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini"],
+        "capabilities": ["chat", "tools", "vision", "reasoning", "large_context"],
     },
     "openrouter": {
         "label": "OpenRouter",
@@ -141,30 +145,35 @@ BUILTIN_PROVIDERS: dict[str, dict] = {
             "anthropic/claude-3.5-haiku",
             "google/gemini-flash-1.5",
         ],
+        "capabilities": ["chat", "tools", "vision", "large_context"],
     },
     "together": {
         "label": "Together AI",
         "base_url": "https://api.together.xyz/v1",
         "key_env": "TOGETHER_API_KEY",
         "models": ["meta-llama/Llama-3.3-70B-Instruct-Turbo"],
+        "capabilities": ["chat", "tools"],
     },
     "mistral": {
         "label": "Mistral",
         "base_url": "https://api.mistral.ai/v1",
         "key_env": "MISTRAL_API_KEY",
         "models": ["mistral-large-latest", "mistral-small-latest"],
+        "capabilities": ["chat", "tools", "vision"],
     },
     "deepseek": {
         "label": "DeepSeek",
         "base_url": "https://api.deepseek.com/v1",
         "key_env": "DEEPSEEK_API_KEY",
         "models": ["deepseek-chat"],
+        "capabilities": ["chat", "tools", "reasoning"],
     },
     "ollama": {
         "label": "Ollama (local)",
         "base_url": "http://localhost:11434/v1",
         "key_env": "",
         "models": ["llama3.2", "qwen2.5:7b"],
+        "capabilities": ["chat", "tools", "free"],
     },
 }
 
@@ -184,23 +193,27 @@ DEAD_GROQ_MODELS: dict[str, str] = {
 DEFAULT_SETTINGS: dict = {
     "default_provider": "groq",
     "bindings": {
-        "manager": {"provider": "groq", "model": "qwen/qwen3.8-27b"},
-        "coder": {"provider": "groq", "model": "qwen/qwen3.8-27b"},
-        "writer": {"provider": "groq", "model": "qwen/qwen3.8-27b"},
-        "scraper": {"provider": "groq", "model": "qwen/qwen3.8-27b"},
-        "researcher": {"provider": "groq", "model": "qwen/qwen3.8-27b"},
-        "analyst": {"provider": "groq", "model": "qwen/qwen3.8-27b"},
-        "translator": {"provider": "groq", "model": "qwen/qwen3.8-27b"},
+        # fallbacks: "provider/model-id" specs tried in order when the primary
+        # fails (first "/" splits provider from model, so model ids containing
+        # slashes like openai/gpt-oss-120b stay intact)
+        "manager": {"provider": "groq", "model": "qwen/qwen3.8-27b", "fallbacks": ["groq/openai/gpt-oss-120b"]},
+        "coder": {"provider": "groq", "model": "qwen/qwen3.8-27b", "fallbacks": ["groq/openai/gpt-oss-120b"]},
+        "writer": {"provider": "groq", "model": "qwen/qwen3.8-27b", "fallbacks": ["groq/openai/gpt-oss-120b"]},
+        "scraper": {"provider": "groq", "model": "qwen/qwen3.8-27b", "fallbacks": ["groq/openai/gpt-oss-20b"]},
+        "researcher": {"provider": "groq", "model": "qwen/qwen3.8-27b", "fallbacks": ["groq/openai/gpt-oss-120b"]},
+        "analyst": {"provider": "groq", "model": "qwen/qwen3.8-27b", "fallbacks": ["groq/openai/gpt-oss-120b"]},
+        "translator": {"provider": "groq", "model": "qwen/qwen3.8-27b", "fallbacks": ["groq/openai/gpt-oss-20b"]},
     },
-    "vision_binding": {"provider": "groq", "model": "qwen/qwen3.8-27b"},
+    "vision_binding": {"provider": "groq", "model": "qwen/qwen3.8-27b", "fallbacks": ["groq/openai/gpt-oss-120b"]},
     "stt_binding": {"provider": "groq", "model": "whisper-large-v3-turbo"},
-    "reflection_binding": {"provider": "groq", "model": "qwen/qwen3.8-27b"},
+    "reflection_binding": {"provider": "groq", "model": "qwen/qwen3.8-27b", "fallbacks": ["groq/openai/gpt-oss-20b"]},
     "tts": {"engine": "edge", "voice": "en-IN-NeerjaNeural", "enabled": True},
     "shell_mode": "full_auto",  # full_auto | smart_gate | always_ask
     "auto_reflect": True,  # learn a little after every task
     "browser_headless": True,
     "screen_monitor": 1,
     "language": "en",  # dashboard language: en | hi
+    "max_task_tokens": 150_000,  # per-task token budget; 0 disables the check
 }
 
 
@@ -211,10 +224,23 @@ def _migrate_dead_models(s: dict) -> None:
     for b in list((s.get("bindings") or {}).values()) + [
         s.get(k) for k in ("vision_binding", "stt_binding", "reflection_binding")
     ]:
-        if isinstance(b, dict) and b.get("provider", "groq") == "groq":
+        if not isinstance(b, dict):
+            continue
+        if b.get("provider", "groq") == "groq":
             repl = DEAD_GROQ_MODELS.get(str(b.get("model") or ""))
             if repl:
                 b["model"] = repl
+        # fallback specs like "groq/llama-3.3-70b-versatile" heal too
+        if isinstance(b.get("fallbacks"), list):
+            healed = []
+            for spec in b["fallbacks"]:
+                if not isinstance(spec, str):
+                    continue
+                prov, _, fmodel = spec.partition("/")
+                if prov == "groq" and DEAD_GROQ_MODELS.get(fmodel):
+                    spec = f"groq/{DEAD_GROQ_MODELS[fmodel]}"
+                healed.append(spec)
+            b["fallbacks"] = healed
 
 
 def load_settings() -> dict:
