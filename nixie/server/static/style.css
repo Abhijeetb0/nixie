@@ -481,3 +481,16 @@ select:focus { border-color: var(--cyan); }
   .msg { max-width: 95%; }
   .mem-add { width: 100%; flex: 1 1 100%; }
 }
+
+/* ══ Phase 2: provider capability chips + model routing rows ══ */
+.pc-key { font-size: 11px; font-family: var(--mono); color: var(--muted); margin: 3px 0 2px; }
+.pc-caps { display: flex; gap: 5px; flex-wrap: wrap; margin: 4px 0 6px; }
+.cap-chip { font-size: 9.5px; font-family: var(--mono); color: var(--muted); background: var(--bg2); border: 1px solid var(--border); border-radius: 6px; padding: 2px 7px; }
+.cap-chip.on { color: #7dd3fc; border-color: rgba(125, 211, 252, .35); }
+.pc-cache { margin-top: 6px; }
+.binding-row { border-bottom: 1px dashed var(--border); padding: 4px 0 6px; }
+.binding-row:last-child { border-bottom: none; }
+.binding-controls { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.binding-controls select { font-size: 12.5px; }
+.set-sub { font-size: 12px; }
+.set-sub .mb-fb { flex: 1; min-width: 0; font-size: 11.5px; }
