@@ -4,7 +4,9 @@ For JavaScript-heavy pages, the agent should use the browser_* tools instead.
 """
 from __future__ import annotations
 
+import json
 import re
+import time
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
@@ -14,6 +16,48 @@ from . import tool
 from ..core.config import cache_dir
 
 _UA = "Mozilla/5.0 (X11; Linux x86_64; rv:132.0) Gecko/20100101 Firefox/132.0 Nixie/0.1"
+
+# ------------------------------------------------------------------ TTL cache
+# Short-lived result cache so parallel plan steps (or a looping agent)
+# never re-hit DuckDuckGo or re-fetch the same URL within 10 minutes.
+# In-memory only — small, bounded, and process-local.
+_CACHE_TTL_S = 600.0
+_CACHE_MAX = 128
+_TOOL_CACHE: dict[str, tuple[float, dict]] = {}
+
+
+def _cache_key(tool: str, **kwargs) -> str:
+    """Canonical cache key — string values are lowercased/collapsed so
+    'AI news' and 'ai news' hit the same entry."""
+    clean = {
+        k: (" ".join(str(v).lower().split()) if isinstance(v, str) else v)
+        for k, v in kwargs.items()
+    }
+    return tool + "|" + json.dumps(clean, sort_keys=True, default=str)
+
+
+def _cache_get(key: str) -> dict | None:
+    hit = _TOOL_CACHE.get(key)
+    if not hit:
+        return None
+    ts, val = hit
+    if time.time() - ts > _CACHE_TTL_S:
+        _TOOL_CACHE.pop(key, None)
+        return None
+    return dict(val)
+
+
+def _cache_put(key: str, val: dict) -> None:
+    if len(_TOOL_CACHE) >= _CACHE_MAX:
+        # drop the oldest quarter when full
+        for k in sorted(_TOOL_CACHE, key=lambda k: _TOOL_CACHE[k][0])[: _CACHE_MAX // 4]:
+            _TOOL_CACHE.pop(k, None)
+    _TOOL_CACHE[key] = (time.time(), dict(val))
+
+
+def clear_tool_cache() -> None:
+    """Test hook — start each test with a cold cache."""
+    _TOOL_CACHE.clear()
 
 
 async def _fetch_html(url: str) -> tuple[str, str]:
@@ -51,6 +95,11 @@ def _soup(html: str):
     },
 )
 async def web_scrape(ctx, url: str, mode: str = "text", max_chars: int = 20000):
+    key = _cache_key("web_scrape", url=url, mode=mode, max_chars=int(max_chars))
+    cached = _cache_get(key)
+    if cached is not None:
+        cached["cached"] = True
+        return cached
     try:
         html, final_url = await _fetch_html(url)
     except Exception as e:
@@ -70,7 +119,9 @@ async def web_scrape(ctx, url: str, mode: str = "text", max_chars: int = 20000):
         for tag in soup(["script", "style", "noscript", "nav", "header", "footer", "aside", "form"]):
             tag.decompose()
         content = _clean(soup.get_text("\n"))[: int(max_chars)]
-    return {"ok": True, "url": final_url, "title": title, "description": desc, "content": content}
+    out = {"ok": True, "url": final_url, "title": title, "description": desc, "content": content}
+    _cache_put(key, out)
+    return out
 
 
 @tool(
@@ -86,6 +137,11 @@ async def web_scrape(ctx, url: str, mode: str = "text", max_chars: int = 20000):
     },
 )
 async def web_scrape_links(ctx, url: str, limit: int = 60):
+    key = _cache_key("web_scrape_links", url=url, limit=int(limit))
+    cached = _cache_get(key)
+    if cached is not None:
+        cached["cached"] = True
+        return cached
     try:
         html, final_url = await _fetch_html(url)
     except Exception as e:
@@ -102,7 +158,9 @@ async def web_scrape_links(ctx, url: str, limit: int = 60):
         links.append({"text": a.get_text(strip=True)[:120], "url": href})
         if len(links) >= int(limit):
             break
-    return {"ok": True, "url": final_url, "count": len(links), "links": links}
+    out = {"ok": True, "url": final_url, "count": len(links), "links": links}
+    _cache_put(key, out)
+    return out
 
 
 @tool(
@@ -115,6 +173,11 @@ async def web_scrape_links(ctx, url: str, limit: int = 60):
     },
 )
 async def web_scrape_tables(ctx, url: str, limit: int = 5):
+    key = _cache_key("web_scrape_tables", url=url, limit=int(limit))
+    cached = _cache_get(key)
+    if cached is not None:
+        cached["cached"] = True
+        return cached
     try:
         html, final_url = await _fetch_html(url)
     except Exception as e:
@@ -133,7 +196,9 @@ async def web_scrape_tables(ctx, url: str, limit: int = 5):
             else:
                 rows.append(cells)
         tables.append({"headers": headers, "rows": rows[:200]})
-    return {"ok": True, "url": final_url, "tables": tables}
+    out = {"ok": True, "url": final_url, "tables": tables}
+    _cache_put(key, out)
+    return out
 
 
 @tool(
@@ -149,6 +214,11 @@ async def web_scrape_tables(ctx, url: str, limit: int = 5):
     },
 )
 async def web_search(ctx, query: str, max_results: int = 6):
+    key = _cache_key("web_search", query=query, max_results=int(max_results))
+    cached = _cache_get(key)
+    if cached is not None:
+        cached["cached"] = True
+        return cached
     try:
         from ddgs import DDGS
     except ImportError:
@@ -163,13 +233,15 @@ async def web_search(ctx, query: str, max_results: int = 6):
         results = await asyncio.to_thread(_run)
     except Exception as e:
         return {"ok": False, "error": f"Search failed: {e}"}
-    return {
+    out = {
         "ok": True,
         "results": [
             {"title": r.get("title", ""), "url": r.get("href", ""), "snippet": r.get("body", "")[:300]}
             for r in results
         ],
     }
+    _cache_put(key, out)
+    return out
 
 
 @tool(

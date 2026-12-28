@@ -19,6 +19,7 @@ import asyncio
 import time
 
 from . import tool
+from ..core.guardrails import looks_trivial
 
 # planning can't nest inside itself
 FORBIDDEN_STEP_AGENTS = ("manager", "planner")
@@ -113,6 +114,12 @@ async def plan_and_run(ctx, goal: str, steps: list):
     goal = str(goal or "").strip()
     if not goal:
         return {"ok": False, "error": "goal is required"}
+    # zero-LLM fast-path: trivial requests must never spawn a plan
+    if looks_trivial(goal):
+        return {
+            "ok": False, "blocked": True, "guard": "trivial_request",
+            "error": "This request is too small to plan — answer it directly, no plan_and_run.",
+        }
     err = _validate_plan(steps)
     if err:
         return {"ok": False, "error": f"Invalid plan: {err}"}
@@ -137,6 +144,14 @@ async def _run_plan(goal: str, steps: list, ctx) -> dict:
     summaries: dict[str, str] = {}
     errors: dict[str, str] = {}
     timings: dict[str, int] = {}
+    # Phase 3.5 — wall-clock deadlines: each step is capped by the
+    # subtask timeout (+margin safety net) and the whole plan stops
+    # launching new steps past the task deadline
+    try:
+        step_timeout = max(0.0, float((getattr(ctx, "settings", None) or {}).get("subtask_timeout_s", 45) or 45))
+    except (TypeError, ValueError):
+        step_timeout = 45.0
+    task_deadline = float(getattr(ctx, "deadline", 0) or 0)
 
     await ctx.bus.emit(
         "plan_created",
@@ -164,7 +179,15 @@ async def _run_plan(goal: str, steps: list, ctx) -> dict:
             await ctx.bus.emit("plan_step_start", step=sid, agent=agent_key, task=str(s.get("task"))[:100])
             t0 = time.time()
             try:
-                res = await orch.run_agent(agent_key, str(s["task"]) + dep_ctx, f"plan step {sid} — goal: {goal}", ctx)
+                # safety net: the step's agents synthesize best-effort answers
+                # at their own subtask deadline; this catches anything hung
+                # (network stall, browser lock) so one step can't eat the task
+                res = await asyncio.wait_for(
+                    orch.run_agent(agent_key, str(s["task"]) + dep_ctx, f"plan step {sid} — goal: {goal}", ctx),
+                    timeout=step_timeout + 15.0 if step_timeout else None,
+                )
+            except asyncio.TimeoutError:
+                res = {"ok": False, "reply": "", "error": "step timed out (wall-clock deadline)"}
             except Exception as e:  # a step crashing must never kill the plan
                 res = {"ok": False, "reply": "", "error": f"{type(e).__name__}: {e}"}
             timings[sid] = int((time.time() - t0) * 1000)
@@ -183,6 +206,17 @@ async def _run_plan(goal: str, steps: list, ctx) -> dict:
     while True:
         pending = [sid for sid in order if state[sid] == "pending"]
         if not pending:
+            break
+        # past the task deadline? skip everything still pending — the
+        # caller gets the compacted best-effort brief of finished steps
+        if task_deadline and time.monotonic() >= task_deadline:
+            for sid in pending:
+                state[sid] = "skipped"
+                errors[sid] = "skipped — task deadline reached"
+                await ctx.bus.emit(
+                    "plan_step_failed", step=sid, agent=by_id[sid].get("agent"),
+                    error="skipped — task deadline reached", skipped=True,
+                )
             break
         runnable = [
             sid for sid in pending
