@@ -108,7 +108,7 @@ export function initChat(onAgentSwitch) {
   });
   on("approval_requested", (e) => showApproval(e.approval));
 
-  // ────────────────── send flow
+  // ────────────────────────── send flow
   async function send(voice = false) {
     const text = input.value.trim();
     if (!text && pendingFiles.length === 0) return;
@@ -154,7 +154,7 @@ export function initChat(onAgentSwitch) {
     return { emoji: emoji || "🤖", name: label.replace(/^[^\s]+\s/, ""), key };
   }
 
-  // ────────────────── DOM builders
+  // ────────────────────────── DOM builders
   function clearEmpty() {
     const e = messages.querySelector(".empty-note");
     if (e) e.remove();
@@ -297,7 +297,7 @@ export function initChat(onAgentSwitch) {
     liveStatus.innerHTML = `<div class="spinner"></div><div>${html}</div>`;
   }
 
-  // ────────────────── voice recording (push to talk)
+  // ────────────────────────── voice recording (push to talk)
   async function toggleMic() {
     if (recording) { mediaRecorder?.stop(); return; }
     try {
@@ -334,7 +334,7 @@ export function initChat(onAgentSwitch) {
     }
   }
 
-  // ────────────────── TTS
+  // ────────────────────────── TTS
   function playAudio(url) {
     // media_speak / voice replies come back as a server URL
     const audio = new Audio(url);
@@ -363,7 +363,7 @@ export function initChat(onAgentSwitch) {
     $("tts-toggle").classList.toggle("on", ttsOn);
   }
 
-  // ────────────────── approvals
+  // ────────────────────────── approvals
   function showApproval(appr) {
     const root = document.getElementById("modal-root");
     root.innerHTML = `

@@ -13,14 +13,13 @@ _SPECIAL_BINDINGS = ("vision_binding", "stt_binding", "reflection_binding")
 
 @tool(
     "list_available_models",
-    "List the configured AI providers, their models and what each is good at "
-    "(capabilities). Use this before switch_agent_model to get valid provider/model ids.",
+    "List configured AI providers, models and capabilities. Use before switch_agent_model.",
     {
         "type": "object",
         "properties": {
             "provider": {
                 "type": "string",
-                "description": "Only show this provider (optional — omit to list all)",
+                "description": "Only this provider (optional)",
             },
         },
     },
@@ -107,14 +106,13 @@ async def test_model(ctx, provider: str, model: str = ""):
 @tool(
     "switch_agent_model",
     "Switch the model an agent (or a special binding like vision_binding) uses. "
-    "scope='session' lasts until the chat session is cleared; scope='permanent' "
-    "is saved to settings.json and survives restarts.",
+    "scope='session' lasts until the chat session is cleared; 'permanent' is saved.",
     {
         "type": "object",
         "properties": {
-            "agent": {"type": "string", "description": "Agent key (manager/coder/...) or vision_binding / stt_binding / reflection_binding"},
-            "provider": {"type": "string", "description": "Provider key from list_available_models"},
-            "model": {"type": "string", "description": "Model id on that provider"},
+            "agent": {"type": "string", "description": "Agent key or vision_binding/stt_binding/reflection_binding"},
+            "provider": {"type": "string", "description": "Provider key"},
+            "model": {"type": "string", "description": "Model id"},
             "scope": {"type": "string", "enum": ["session", "permanent"], "description": "Default: session"},
         },
         "required": ["agent", "provider", "model"],
