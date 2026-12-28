@@ -341,13 +341,20 @@ export function renderProviders(providers, reload) {
   providers.forEach((p) => {
     const card = document.createElement("div");
     card.className = "card provider-card";
+    const caps = (p.capabilities || []).map(
+      (c) => `<span class="cap-chip${c === "fast" || c === "free" || c === "large_context" ? " on" : ""}">${esc(c)}</span>`
+    ).join("");
+    const cached = p.models_cached ? `<span class="muted small">⇩ ${p.models_cached} cached${p.models_cached_at ? " · " + esc(p.models_cached_at) : ""}</span>` : '<span class="muted small">no live cache</span>';
     card.innerHTML = `
       <div class="pc-head">
         <h3>${esc(p.label)}</h3>
         <span class="key-badge ${p.has_key ? "key-ok" : "key-miss"}">${p.has_key ? "KEY ✓" : "NO KEY"}</span>
       </div>
       <div class="pc-url">${esc(p.base_url)}</div>
+      <div class="pc-key">🔑 ${esc(p.key_preview || "—")}</div>
+      <div class="pc-caps">${caps}</div>
       <div class="pc-models">${p.models.slice(0, 8).map((m) => `<span class="t-chip">${esc(m)}</span>`).join("") || '<span class="muted small">no models listed</span>'}</div>
+      <div class="pc-cache">${cached}</div>
       <div class="pc-actions">
         <button class="pill-btn test">⚡ ${t("prov.test")}</button>
         <button class="pill-btn fetch">⇩ ${t("prov.fetch")}</button>
@@ -366,9 +373,11 @@ export function renderProviders(providers, reload) {
       const btn = e.target.closest("button");
       btn.textContent = "…";
       try {
-        const res = await api(`/api/providers/${encodeURIComponent(p.name)}/models`);
+        // refresh=1 → live fetch + persisted to ~/.nixie/cache/models.json
+        const res = await api(`/api/providers/${encodeURIComponent(p.name)}/models?refresh=1`);
         if (res.models.length) {
-          toast(`⇩ ${res.models.length} models: ${res.models.slice(0, 3).join(", ")}…`, "ok", 6000);
+          toast(`⇩ ${res.models.length} models cached${res.cached_at ? " · " + res.cached_at : ""}`, "ok", 6000);
+          reload();
         } else toast("no models / key missing", "err");
       } catch (err) { toast(err.message, "err"); }
       btn.innerHTML = `⇩ ${t("prov.fetch")}`;
@@ -539,6 +548,101 @@ export function initToolsPanel() {
 }
 
 // ══ SETTINGS ══
+// ══ MODEL ROUTING ══
+// provider → [model ids] from template + ~/.nixie cache — powers the
+// searchable dropdowns. Cached in-module so switching tabs is instant.
+let _modelIndex = null;
+async function fetchModelIndex() {
+  if (_modelIndex) return _modelIndex;
+  try {
+    const r = await api("/api/models");
+    _modelIndex = r.models || {};
+  } catch (_) { _modelIndex = {}; }
+  return _modelIndex;
+}
+
+const SPECIAL_BINDING_META = {
+  vision_binding: { emoji: "👁", label: "vision (images/video)" },
+  stt_binding: { emoji: "🎙", label: "speech-to-text" },
+  reflection_binding: { emoji: "🪞", label: "self-reflection (learning)" },
+};
+
+function buildModelBindings(s, providers, agents) {
+  const wrap = document.getElementById("model-bindings");
+  wrap.innerHTML = '<div class="set-row"><span class="muted small">loading models…</span></div>';
+  fetchModelIndex().then((index) => {
+    wrap.innerHTML = "";
+    // one searchable dropdown per provider (datalist = type-ahead model ids)
+    wrap.innerHTML += Object.entries(index)
+      .map(([prov, models]) =>
+        `<datalist id="dl-${esc(prov)}">${models.map((m) => `<option value="${esc(m)}"></option>`).join("")}</datalist>`
+      )
+      .join("");
+
+    const entries = [
+      ...Object.entries(s.bindings || {}),
+      ["vision_binding", s.vision_binding],
+      ["stt_binding", s.stt_binding],
+      ["reflection_binding", s.reflection_binding],
+    ];
+
+    const saveBinding = async (key, binding, isAgent) => {
+      if (isAgent) {
+        await api(`/api/agents/${encodeURIComponent(key)}`, {
+          method: "PATCH", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ binding }),
+        });
+      } else {
+        await api("/api/settings", {
+          method: "PUT", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ [key]: binding }),
+        });
+      }
+      toast("💾 routing saved");
+    };
+
+    entries.forEach(([key, b]) => {
+      if (!b) return;
+      const agent = (agents || []).find((a) => a.key === key);
+      const meta = SPECIAL_BINDING_META[key] || {};
+      const isAgent = Boolean(agent) || !SPECIAL_BINDING_META[key];
+      const row = document.createElement("div");
+      row.className = "binding-row";
+      row.innerHTML = `
+        <div class="set-row" style="border-bottom:none;padding-bottom:2px">
+          <label>${agent ? agent.emoji + " " + esc(agent.name) : (meta.emoji || "") + " " + esc(meta.label || key)}</label>
+          <div class="binding-controls">
+            <select class="mb-prov">${providers.map((p) => `<option value="${esc(p.name)}" ${p.name === b.provider ? "selected" : ""}>${esc(p.label)}</option>`).join("")}</select>
+            <input class="mb-model search-input mono" style="width:190px" list="dl-${esc(b.provider || "")}" value="${esc(b.model)}" />
+          </div>
+        </div>
+        <div class="set-row set-sub" style="border-bottom:none;padding-top:0">
+          <label class="muted small">↪ fallbacks</label>
+          <input class="mb-fb search-input mono" style="min-width:0;flex:1" value="${esc((b.fallbacks || []).join(", "))}"
+                 placeholder="groq/openai/gpt-oss-120b, openai/gpt-4o-mini" />
+        </div>`;
+
+      const provSel = row.querySelector(".mb-prov");
+      const modelInp = row.querySelector(".mb-model");
+      const fbInp = row.querySelector(".mb-fb");
+      provSel.addEventListener("change", () => {
+        modelInp.setAttribute("list", `dl-${provSel.value}`);
+      });
+
+      const collect = () => {
+        const binding = { provider: provSel.value, model: modelInp.value.trim() };
+        const fbs = fbInp.value.split(",").map((x) => x.trim()).filter(Boolean);
+        if (fbs.length) binding.fallbacks = fbs;
+        return binding;
+      };
+      modelInp.addEventListener("change", () => saveBinding(key, collect(), isAgent));
+      fbInp.addEventListener("change", () => saveBinding(key, collect(), isAgent));
+      provSel.addEventListener("change", () => saveBinding(key, collect(), isAgent));
+      wrap.appendChild(row);
+    });
+  });
+}
+
 export function renderSettings(settings, providers, agents, callbacks = {}) {
   const s = settings;
   const lang = document.getElementById("set-lang");
@@ -600,29 +704,20 @@ export function renderSettings(settings, providers, agents, callbacks = {}) {
     } catch (e) { toast(e.message, "err"); }
   };
 
-  // model bindings — listener on BOTH the provider select AND the model input
-  const wrap = document.getElementById("model-bindings");
-  wrap.innerHTML = "";
-  Object.entries(s.bindings || {}).forEach(([key, b]) => {
-    const agent = agents.find((a) => a.key === key);
-    const row = document.createElement("div");
-    row.className = "set-row";
-    row.innerHTML = `
-      <label>${agent ? agent.emoji + " " + key : key}</label>
-      <div style="display:flex;gap:6px">
-        <select class="mb-prov">${providers.map((p) => `<option value="${esc(p.name)}" ${p.name === b.provider ? "selected" : ""}>${esc(p.label)}</option>`).join("")}</select>
-        <input class="mb-model search-input mono" style="width:170px" value="${esc(b.model)}" />
-      </div>`;
-    const saveBinding = async () => {
-      await api(`/api/agents/${key}`, {
-        method: "PATCH", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ binding: { provider: row.querySelector(".mb-prov").value, model: row.querySelector(".mb-model").value } }),
+  // token budget per task (0 = unlimited)
+  const mt = document.getElementById("set-max-tokens");
+  if (mt) {
+    mt.value = s.max_task_tokens ?? 150000;
+    mt.onchange = () =>
+      api("/api/settings", {
+        method: "PUT", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ max_task_tokens: parseInt(mt.value || "0", 10) || 0 }),
       });
-      toast("💾 routing saved");
-    };
-    row.querySelectorAll("select, input").forEach((el) => el.addEventListener("change", saveBinding));
-    wrap.appendChild(row);
-  });
+  }
+
+  // model bindings — every agent + vision/stt/reflection, with searchable
+  // model dropdowns and per-binding fallback chains
+  buildModelBindings(s, providers, agents);
 
   document.getElementById("data-dir").textContent = "~/.nixie";
   document.getElementById("export-mem").onclick = async () => {

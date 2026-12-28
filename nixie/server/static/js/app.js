@@ -278,6 +278,21 @@ function addFeed(e, silent = false) {
     case "task_done": icon = "✨"; text = `<b>${t("feed.done")}</b> (task #${e.task_id})`; break;
     case "memories_learned": icon = "🧠"; text = `${t("feed.learn")} ${e.count} yaad`; break;
     case "approval_requested": icon = "🛡"; text = `<b>approval</b> chahiye`; break;
+    case "model_fallback":
+      icon = "🔀";
+      text = `<b>${esc(e.agent)}</b> ${esc(e.from_provider)}/${esc(e.from_model)} → <b>${esc(e.provider)}/${esc(e.model)}</b>`;
+      break;
+    case "model_switched":
+      icon = "🎚";
+      text = `<b>${esc(e.agent)}</b> → ${esc(e.provider)}/${esc(e.model)} (${esc(e.scope)})`;
+      break;
+    case "task_usage": {
+      icon = "🎟";
+      const u = e.usage || {};
+      const total = (u.prompt || 0) + (u.completion || 0);
+      text = `task #${e.task_id}: ${(u.prompt || 0).toLocaleString()}+${(u.completion || 0).toLocaleString()} = <b>${total.toLocaleString()}</b> tokens`;
+      break;
+    }
     default: icon = "·"; text = esc(e.type);
   }
   const time = new Date((e.ts || 0) * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
