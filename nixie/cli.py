@@ -443,126 +443,69 @@ def _cmd_voice(args):
 
 
 def _cmd_doctor(args):
-    from pathlib import Path
+    """Phase 5: doctor rides the shared diagnostics engine (same report as
+    /api/diagnostics and the Settings health panel). --deep adds live
+    provider pings + a real Chromium launch probe; --fix runs the safe
+    self-repairs after a y/N confirm."""
+    from .core import diagnostics as d
 
-    from .core.config import DB_PATH, nixie_home
+    report = d.run_diagnostics(deep=args.deep, providers=_doctor_providers() if args.deep else None)
 
-    ok_all = True
+    print(f"\n  🩺 Nixie doctor v{VERSION}  {'(deep mode)' if args.deep else ''}\n")
+    last_group = ""
+    for c in report["checks"]:
+        group = c["name"].split(":")[0]
+        if group != last_group:
+            print(f"  ── {group} " + "─" * max(1, 34 - len(group)))
+            last_group = group
+        mark = "✅" if c["ok"] else ("⚠️ " if c.get("optional") else "❌")
+        line = f"  {mark} {c['label']}"
+        if not c["ok"] and c.get("detail"):
+            line += f"  — {c['detail']}"
+        print(line)
 
-    def check(label, ok, hint=""):
-        nonlocal ok_all
-        mark = "✅" if ok else "❌"
-        if not ok:
-            ok_all = False
-        print(f"  {mark} {label}" + (f"  — {hint}" if hint and not ok else ""))
+    if report["errors"]:
+        print("\n  ── recent errors (last 10) " + "─" * 8)
+        for e in report["errors"]:
+            print(f"    • {e[:150]}")
 
-    v = sys.version_info
-    print(f"\n  🩺 Nixie doctor v{VERSION}\n")
-    check(f"Python {v.major}.{v.minor}.{v.micro}", (v.major, v.minor) >= (3, 10), "3.10+ needed")
-
-    mods = [
-        ("fastapi", "pip install fastapi"),
-        ("uvicorn", "pip install uvicorn"),
-        ("openai", "pip install openai"),
-        ("httpx", "pip install httpx"),
-        ("multipart", "pip install python-multipart"),  # FastAPI Form/UploadFile needs it
-        ("bs4", "pip install beautifulsoup4 lxml markdownify"),
-        ("playwright", "pip install playwright && playwright install chromium"),
-        ("mss", "pip install mss"),
-        ("PIL", "pip install Pillow"),
-        ("cv2", "pip install opencv-python-headless"),
-        ("edge_tts", "pip install edge-tts"),
-        ("psutil", "pip install psutil"),
-        ("ddgs", "pip install ddgs (optional, web search)"),
-        ("yt_dlp", "pip install yt-dlp (optional, downloads)"),
-        ("pandas", "pip install pandas (analyst agent)"),
-        ("matplotlib", "pip install matplotlib (analyst agent)"),
-        ("webview", "pip install pywebview (optional, desktop app)"),
-    ]
-    for name, hint in mods:
-        if name == "multipart":
-            try:
-                import python_multipart  # noqa: F401
-
-                check("python-multipart", True)
-            except ImportError:
-                # fastapi re-exports it; try the way fastapi actually uses it
-                try:
-                    from multipart.multipart import parse_options_header  # noqa: F401
-
-                    check("python-multipart", True)
-                except ImportError:
-                    check("python-multipart", False, hint)
-            continue
-        try:
-            __import__(name)
-            check(name, True)
-        except ImportError:
-            optional = "optional" in hint
-            if optional:
-                print(f"  ⚠️  {name}  — {hint}")
-            else:
-                check(name, False, hint)
-
-    # playwright browsers
-    try:
-        from playwright.sync_api import sync_playwright
-
-        with sync_playwright() as p:
-            exe = p.chromium.executable_path
-            check("chromium browser", Path(exe).exists(), "run: playwright install chromium")
-    except Exception:
-        print("  ⚠️  chromium browser — playwright install chromium")
-
-    # ffmpeg
-    import shutil
-
-    check("ffmpeg (audio/video)", shutil.which("ffmpeg") is not None, "sudo apt install ffmpeg / winget install ffmpeg")
-
-    # keys
-    keys = ["GROQ_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY", "TOGETHER_API_KEY", "MISTRAL_API_KEY", "DEEPSEEK_API_KEY"]
-    from .core import config as _cfg
-
-    have = [k for k in keys if _cfg.env(k)]
-    if have:
-        print(f"  ✅ API keys found: {', '.join(have)}")
+    s = report["summary"]
+    print(f"\n  💾 data dir: {nixie_home_cmd()}")
+    if report["ok"]:
+        print("\n  🎉 All good! Run: nixie app  (ya: nixie start)")
     else:
-        print("  ⚠️  no API keys — add GROQ_API_KEY to .env (free: console.groq.com/keys)")
+        print(f"\n  ⚠️  {s['failed_required']} required check(s) failing — upar ke hints follow karo")
 
-    # live ping
-    if _cfg.env("GROQ_API_KEY"):
-        from .core.llm.registry import ProviderRegistry
-
-        prov = ProviderRegistry().get("groq")
-        print("  🔄 pinging Groq…", end="", flush=True)
+    if args.fix:
+        repairs = d.list_repairs()
+        print("\n  🔧 available repairs:")
+        for r in repairs:
+            print(f"     • {r['label']} — {r['description']}")
         try:
-            ok, detail = asyncio.run(prov.ping())
-            print(f"\r  {'✅' if ok else '❌'} Groq API {'ok' if ok else detail[:60]}")
-        except Exception as e:
-            print(f"\r  ❌ Groq API: {e}"[:80])
+            ans = input("\n  Run ALL repairs? [y/N] > ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            ans = ""
+        if ans in ("y", "yes"):
+            res = d.self_repair([r["id"] for r in repairs])
+            for action, r in res["results"].items():
+                mark = "✅" if r["ok"] else "❌"
+                print(f"     {mark} {action}: {r['detail']}")
+            if res["skipped"]:
+                print(f"     ⏭️  skipped: {', '.join(res['skipped'])}")
 
-    # server import (catches missing deps like python-multipart)
-    try:
-        from .server.app import create_app  # noqa: F401
+    sys.exit(0 if report["ok"] else 1)
 
-        check("server imports", True)
-    except Exception as e:
-        check("server imports", False, f"{type(e).__name__}: {e}")
 
-    print(f"  💾 data dir: {nixie_home()}")
-    # database writability — actually WRITE, then clean up
-    try:
-        Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
-        from .core.memory.store import Store
+def _doctor_providers():
+    from .core.llm.registry import ProviderRegistry
 
-        probe = Store(DB_PATH)
-        probe.conn.execute("SELECT 1")
-        probe.close()
-        check("database writable", True)
-    except Exception as e:
-        check("database writable", False, str(e)[:80])
-    print("\n  " + ("🎉 All good! Run: nixie app  (ya: nixie start)" if ok_all else "⚠️  kuch cheezein missing hain — upar ke hints follow karo"))
-    sys.exit(0 if ok_all else 1)
+    return ProviderRegistry()
+
+
+def nixie_home_cmd():
+    from .core.config import nixie_home
+
+    return nixie_home()
 
 
 def _cmd_agents(args):
@@ -623,6 +566,8 @@ def main(argv=None):
     p_voice.set_defaults(func=_cmd_voice)
 
     p_doc = sub.add_parser("doctor", help="health check")
+    p_doc.add_argument("--deep", action="store_true", help="live provider pings + Chromium launch probe")
+    p_doc.add_argument("--fix", action="store_true", help="run the safe self-repairs (asks first)")
     p_doc.set_defaults(func=_cmd_doctor)
 
     p_ag = sub.add_parser("agents", help="list agents")
