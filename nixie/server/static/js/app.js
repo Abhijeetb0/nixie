@@ -286,6 +286,26 @@ function addFeed(e, silent = false) {
       icon = "🎚";
       text = `<b>${esc(e.agent)}</b> → ${esc(e.provider)}/${esc(e.model)} (${esc(e.scope)})`;
       break;
+    case "plan_created":
+      icon = "🧭";
+      text = `<b>plan</b> ${esc((e.goal || "").slice(0, 60))} · ${e.steps ? e.steps.length : "?"} steps`;
+      break;
+    case "plan_step_start":
+      icon = "🚀";
+      text = `step <b>${esc(e.step)}</b> → ${esc(e.agent)} — ${esc((e.task || "").slice(0, 50))}`;
+      break;
+    case "plan_step_done":
+      icon = "✅";
+      text = `step <b>${esc(e.step)}</b> (${esc(e.agent)}) done · ${e.ms}ms`;
+      break;
+    case "plan_step_failed":
+      icon = "⚠️";
+      text = `step <b>${esc(e.step)}</b> (${esc(e.agent)}) ${e.skipped ? "skipped" : "failed"} — ${esc((e.error || "").slice(0, 60))}`;
+      break;
+    case "plan_done":
+      icon = "🏁";
+      text = `<b>plan done</b> — ${e.done} ok${e.failed ? `, ${e.failed} failed` : ""}${e.skipped ? `, ${e.skipped} skipped` : ""}`;
+      break;
     case "task_usage": {
       icon = "🎟";
       const u = e.usage || {};
