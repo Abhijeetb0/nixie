@@ -237,6 +237,16 @@ export function initChat(onAgentSwitch) {
       });
       meta.appendChild(sp);
     }
+    // 🎟 token badge (Phase 6) — what this task cost
+    const u = res.usage;
+    if (u && ((u.prompt || 0) + (u.completion || 0)) > 0) {
+      const b = document.createElement("span");
+      b.className = "tok-badge";
+      const tot = (u.prompt || 0) + (u.completion || 0);
+      b.textContent = tot >= 1000 ? `🎟 ${(tot / 1000).toFixed(1)}K tok` : `🎟 ${tot} tok`;
+      b.title = `prompt ${(u.prompt || 0).toLocaleString()} + completion ${(u.completion || 0).toLocaleString()} · ${u.calls || 0} LLM call(s)`;
+      meta.appendChild(b);
+    }
     const body = document.createElement("div");
     body.textContent = res.reply || (isError ? "error" : "(no reply)");
     bubble.el.querySelector(".msg-body").insertBefore(body, bubble.chipsEl);
