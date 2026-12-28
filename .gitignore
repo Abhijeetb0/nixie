@@ -19,6 +19,13 @@ outputs/
 *.db
 *.db-journal
 
+# app icons — generated locally by make_icons.py, repo ships without binaries
+# (see nixie/assets/icons/README.md)
+nixie/assets/icons/nixie-icon-512.png
+nixie/assets/icons/nixie-icon.png
+nixie/assets/icons/nixie-icon.ico
+nixie/assets/icons/nixie-icon.icns
+
 # os junk
 .DS_Store
 Thumbs.db
