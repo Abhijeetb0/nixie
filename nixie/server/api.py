@@ -1,3 +1,18 @@
+"""All REST routes for the Nixie dashboard.
+
+Security model:
+- The server is meant for localhost. A middleware (see server/app.py) rejects
+  requests whose Host header isn't localhost (DNS-rebinding guard) unless a
+  valid token is presented (X-Nixie-Token / ?token=).
+- /api/fs/read and /api/fs/download additionally refuse to serve secret files
+  (.env, SSH keys, *.pem, cloud credentials…) — the agents themselves still
+  have full disk access; only the raw HTTP surface is bounded. The requested
+  path is RESOLVED (../, ./, trailing slashes and symlinks normalized) BEFORE
+  the secret check, so `/home/u/.env/` or `x/../.env` or a symlink that points
+  at a secret cannot dodge the patterns.
+"""
+from __future__ import annotations
+
 import asyncio
 import json
 import re
