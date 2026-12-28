@@ -105,11 +105,11 @@ def screen_capture(ctx, grid: bool = True):
 
 @tool(
     "screen_ask",
-    "Look at the user's screen and answer a question about what is visible — e.g. 'what is at the top right?', 'which window is focused?', 'where is the search bar?'.",
+    "Look at the user's screen and answer a question about what is visible (uses a vision model).",
     {
         "type": "object",
         "properties": {
-            "question": {"type": "string", "description": "Question about what's on screen"},
+            "question": {"type": "string", "description": "What to look for"},
         },
         "required": ["question"],
     },

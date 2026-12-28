@@ -6,7 +6,7 @@ from . import tool
 
 @tool(
     "memory_save",
-    "Save a durable memory about the user (a preference, fact about them/their machine, or a skill). Use for things that matter next week too.",
+    "Save a durable memory about the user (a preference, fact, or skill) — things that matter next week too.",
     {
         "type": "object",
         "properties": {
@@ -51,12 +51,9 @@ def memory_search(ctx, query: str, limit: int = 5):
     {
         "type": "object",
         "properties": {
-            "agent": {
-                "type": "string",
-                "description": "Specialist key: coder | writer | scraper | researcher | analyst | translator (or a custom agent key)",
-            },
-            "task": {"type": "string", "description": "Complete, self-contained task for the specialist"},
-            "context": {"type": "string", "description": "Extra context from the conversation (optional)"},
+            "agent": {"type": "string", "description": "planner|coder|writer|scraper|researcher|analyst|translator (or custom)"},
+            "task": {"type": "string", "description": "Complete, self-contained task"},
+            "context": {"type": "string", "description": "Extra context (optional)"},
         },
         "required": ["agent", "task"],
     },
@@ -65,7 +62,7 @@ async def delegate(ctx, agent: str, task: str, context: str = ""):
     if ctx.depth >= 1:
         return {"ok": False, "error": "Only the manager can delegate (no nested delegation)."}
     if agent == ctx.orchestrator.manager_key:
-        return {"ok": False, "error": "You are the manager — pick a specialist (coder/writer/scraper/researcher/analyst/translator)."}
+        return {"ok": False, "error": "You are the manager — pick a specialist (planner/coder/writer/scraper/researcher/analyst/translator)."}
     result = await ctx.orchestrator.run_agent(agent, task, context, ctx)
     if not result.get("ok"):
         return {"ok": False, "error": result.get("error", "delegation failed")}
