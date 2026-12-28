@@ -11,6 +11,36 @@ let nativeRec = false; // server-side native recording active (mic fallback)
 let mediaRecorder = null;
 let currentAudio = null; // the audio element currently playing (stoppable)
 let currentBubble = null; // {el, chipsEl, toolChips: Map, agents: Map}
+let sending = false; // a chat POST is in flight (the ➤ button becomes ⏹)
+let activeAbort = null; // AbortController of the in-flight chat request
+let lastPayload = null; // {text, agent} — Retry resends this
+
+// ────────────────────────── safe markdown (Phase 7)
+// The reply is rendered as rich markdown, but ONLY after every character is
+// HTML-escaped — agent output is never trusted, so <script> stays text.
+function renderMarkdown(text) {
+  let s = esc(text || "");
+  const pres = [];
+  // fenced code blocks are pulled out FIRST so inline rules never touch them
+  s = s.replace(/```(\w*)\n?([\s\S]*?)```/g, (_, lang, code) => {
+    pres.push(code.replace(/^\n+|\n+$/g, ""));
+    return `\u0000PRE${pres.length - 1}\u0000`;
+  });
+  s = s.replace(/`([^`\n]+)`/g, '<code class="md-code">$1</code>');
+  s = s.replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
+  s = s.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, "$1<i>$2</i>");
+  // links: [label](https://…) — the URL is already HTML-escaped above, so it
+  // cannot break out of the href attribute; javascript: URLs never match
+  s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g,
+    '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+  s = s.replace(/^### (.+)$/gm, '<div class="md-h3">$1</div>');
+  s = s.replace(/^## (.+)$/gm, '<div class="md-h2">$1</div>');
+  s = s.replace(/^# (.+)$/gm, '<div class="md-h1">$1</div>');
+  s = s.replace(/^[-*] (.+)$/gm, '<div class="md-li">• $1</div>');
+  s = s.replace(/\u0000PRE(\d+)\u0000/g, (_, i) => `<pre class="md-pre">${pres[+i]}</pre>`);
+  s = s.replace(/\n/g, "<br>");
+  return s;
+}
 
 export function initChat(onAgentSwitch) {
   const $ = (id) => document.getElementById(id);
@@ -34,7 +64,11 @@ export function initChat(onAgentSwitch) {
     input.style.height = "auto";
     input.style.height = Math.min(input.scrollHeight, 140) + "px";
   });
-  $("btn-send").addEventListener("click", send);
+  $("btn-send").addEventListener("click", () => {
+    // while a request is in flight the ➤ button is a ⏹ stop button
+    if (sending) { activeAbort?.abort(); return; }
+    send();
+  });
 
   // ── quick chips
   document.querySelectorAll(".qchip").forEach((btn) => {
@@ -141,6 +175,7 @@ export function initChat(onAgentSwitch) {
     clearEmpty();
 
     addUserMsg(text, pendingFiles);
+    lastPayload = { text, agent };
 
     const fd = new FormData();
     fd.append("message", text || "(see attachments)");
@@ -157,8 +192,16 @@ export function initChat(onAgentSwitch) {
     currentBubble = addAgentBubble(av);
     setLive(`${av.emoji} <b>${esc(av.name)}</b> ${t("status.thinking")}…`, true);
 
+    // Phase 7: cancellable request + hard timeout + stop/retry UX
+    const sendBtn = $("btn-send");
+    sending = true;
+    sendBtn.textContent = "⏹";
+    sendBtn.title = "Stop request";
+    activeAbort = new AbortController();
+    let timedOut = false;
+    const hardTimer = setTimeout(() => { timedOut = true; activeAbort?.abort(); }, 5 * 60 * 1000);
     try {
-      const res = await api("/api/chat", { method: "POST", body: fd });
+      const res = await api("/api/chat", { method: "POST", body: fd, signal: activeAbort.signal });
       finishBubble(currentBubble, res, av);
       if (res.ok !== false && (ttsOn || voice)) {
         // ttsOn speaks TYPED replies too — not just voice ones
@@ -166,8 +209,20 @@ export function initChat(onAgentSwitch) {
         else if (res.reply) speak(res.reply);
       }
     } catch (err) {
-      finishBubble(currentBubble, { reply: `⚠️ ${err.message}`, ok: false, tool_calls: [] }, av, true);
+      const aborted = err.name === "AbortError";
+      const msg = aborted
+        ? (timedOut
+            ? "⏱ 5 min ho gaye — request rok diya. Task server pe chal raha tha, answer Requests tab me milega."
+            : "⏹ Stopped — the task may still finish on the server; check the Requests tab.")
+        : `⚠️ ${err.message}`;
+      finishBubble(currentBubble, { reply: msg, ok: false, tool_calls: [], aborted: true }, av, true);
+      showErrorBanner(msg, aborted);
     } finally {
+      clearTimeout(hardTimer);
+      sending = false;
+      activeAbort = null;
+      sendBtn.textContent = "➤";
+      sendBtn.title = "Send";
       setLive("", false);
       currentBubble = null;
     }
@@ -247,9 +302,40 @@ export function initChat(onAgentSwitch) {
       b.title = `prompt ${(u.prompt || 0).toLocaleString()} + completion ${(u.completion || 0).toLocaleString()} · ${u.calls || 0} LLM call(s)`;
       meta.appendChild(b);
     }
+    // ⚠/❌ status badges (Phase 7) — partial/failed at a glance
+    if (!isError) {
+      const flags = [];
+      if (res.partial) flags.push(["⚠ partial", "warn"]);
+      if (res.ok === false) flags.push(["❌ failed", "bad"]);
+      flags.forEach(([txt, cls]) => {
+        const f = document.createElement("span");
+        f.className = `status-badge ${cls}`;
+        f.textContent = txt;
+        meta.appendChild(f);
+      });
+    }
     const body = document.createElement("div");
-    body.textContent = res.reply || (isError ? "error" : "(no reply)");
+    const reply = res.reply || (isError ? "error" : "(no reply)");
+    if (isError) {
+      body.textContent = reply;
+    } else {
+      // safe markdown: everything was escaped inside renderMarkdown first
+      body.innerHTML = renderMarkdown(reply);
+      body.classList.add("md-rendered");
+    }
     bubble.el.querySelector(".msg-body").insertBefore(body, bubble.chipsEl);
+
+    // 🔄 retry (Phase 7) — resend the last payload from the failed bubble
+    if (isError && lastPayload) {
+      const retry = document.createElement("button");
+      retry.className = "pill-btn retry-btn";
+      retry.textContent = "🔄 Retry";
+      retry.addEventListener("click", () => {
+        input.value = lastPayload.text;
+        send();
+      });
+      bubble.chipsEl.appendChild(retry);
+    }
 
     // attachments summary
     (res.attachments || []).forEach((a) => {
@@ -343,6 +429,20 @@ export function initChat(onAgentSwitch) {
     if (!show) { liveStatus.classList.add("hidden"); return; }
     liveStatus.classList.remove("hidden");
     liveStatus.innerHTML = `<div class="spinner"></div><div>${html}</div>`;
+  }
+
+  // dismissible error/timeout banner at the top of the chat (Phase 7)
+  function showErrorBanner(msg, isWarn = false) {
+    let banner = document.getElementById("chat-error-banner");
+    if (!banner) {
+      banner = document.createElement("div");
+      banner.id = "chat-error-banner";
+      const wrap = document.querySelector(".chat-wrap");
+      wrap.insertBefore(banner, wrap.firstChild);
+    }
+    banner.className = `chat-banner ${isWarn ? "warn" : "err"}`;
+    banner.innerHTML = `<span>${esc(msg)}</span><button title="Dismiss">✕</button>`;
+    banner.querySelector("button").onclick = () => banner.remove();
   }
 
   // ────────────────────────── voice recording (push to talk + native fallback)
