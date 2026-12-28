@@ -211,7 +211,9 @@ DEFAULT_SETTINGS: dict = {
     "vision_binding": {"provider": "groq", "model": "qwen/qwen3.8-27b", "fallbacks": ["groq/openai/gpt-oss-120b"]},
     "stt_binding": {"provider": "groq", "model": "whisper-large-v3-turbo"},
     "reflection_binding": {"provider": "groq", "model": "qwen/qwen3.8-27b", "fallbacks": ["groq/openai/gpt-oss-20b"]},
-    "tts": {"engine": "edge", "voice": "en-IN-NeerjaNeural", "enabled": True},
+    "tts": {"engine": "edge", "voice": "en-IN-NeerjaNeural", "enabled": True,
+            "input_device": None,   # null = system default mic (native fallback)
+            "auto_send": True},     # voice input auto-sends after transcript
     "shell_mode": "full_auto",  # full_auto | smart_gate | always_ask
     "auto_reflect": True,  # learn a little after every task
     "browser_headless": True,

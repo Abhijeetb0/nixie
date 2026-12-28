@@ -172,20 +172,73 @@ async def analyze_video_file(path: str | Path, question: str, settings: dict, pr
 
 
 async def speak_text(text: str, settings: dict) -> Path:
-    """TTS core: edge-tts → mp3 file in cache. Returns path.
+    """TTS core: edge-tts (cloud) → espeak-ng / piper (offline fallback).
+
+    The spoken text is stripped of markdown/URLs first (nobody wants to hear
+    asterisks), and when edge-tts is unreachable — no internet, no module —
+    an offline engine keeps voice replies alive.
 
     NOTE: edge-tts >= 6.1 Communicate is NOT an async context manager
     ('object does not support the asynchronous context manager protocol') —
     construct it and await .save() directly."""
-    import edge_tts
+    from ..core.voice import strip_for_tts
 
-    voice = settings.get("tts", {}).get("voice", "en-IN-NeerjaNeural")
+    tts = settings.get("tts", {})
+    clean = strip_for_tts(text, max_chars=3000)
+    if not clean:
+        raise RuntimeError("nothing to speak (text was empty after cleanup)")
     out = cache_dir() / f"tts-{uuid.uuid4().hex[:8]}.mp3"
-    comm = edge_tts.Communicate(text[:3000], voice)
-    await comm.save(out)
-    if not out.exists() or out.stat().st_size < 200:
-        raise RuntimeError("TTS produced no audio (check internet connection — edge-tts is a cloud voice).")
-    return out
+
+    if tts.get("engine", "edge") != "espeak":
+        try:
+            import edge_tts
+
+            comm = edge_tts.Communicate(clean[:3000], tts.get("voice", "en-IN-NeerjaNeural"))
+            await comm.save(out)
+            if out.exists() and out.stat().st_size >= 200:
+                return out
+            raise RuntimeError("TTS produced no audio")
+        except Exception as e:
+            if tts.get("engine", "edge") == "edge":
+                # offline fallback below — voice must survive a dead internet
+                pass
+            else:
+                raise RuntimeError(f"TTS failed: {e}") from e
+    return _speak_offline(clean, out, tts)
+
+
+def _speak_offline(text: str, mp3_path: Path, tts: dict) -> Path:
+    """espeak-ng → piper — writes a WAV (converted to mp3 when ffmpeg exists)."""
+    import shlex
+
+    wav = mp3_path.with_suffix(".wav")
+    if shutil.which("espeak-ng"):
+        subprocess.run(
+            ["espeak-ng", "-v", "en", "-s", "155", "-w", str(wav), text[:1000]],
+            check=True, timeout=60,
+        )
+    else:
+        cmd = str(tts.get("piper_cmd") or "")
+        if cmd and shutil.which(shlex.split(cmd)[0]):
+            with open(wav, "wb") as f:
+                subprocess.run(shlex.split(cmd), input=text[:1000].encode(),
+                               stdout=f, timeout=120, check=True)
+        else:
+            raise RuntimeError(
+                "TTS unavailable: edge-tts needs internet, and neither espeak-ng "
+                "nor piper is installed (sudo apt install espeak-ng)"
+            )
+    if not wav.exists() or wav.stat().st_size < 200:
+        raise RuntimeError("offline TTS produced no audio")
+    if has_ffmpeg():  # same .mp3 URL shape as edge-tts output
+        subprocess.run(
+            ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(wav),
+             "-ar", "24000", "-ac", "1", "-b:a", "48k", str(mp3_path)],
+            check=True, timeout=60,
+        )
+        wav.unlink(missing_ok=True)
+        return mp3_path
+    return wav
 
 
 def purge_cache(max_age_hours: float = 24.0, keep_last: int = 8) -> int:
@@ -200,7 +253,7 @@ def purge_cache(max_age_hours: float = 24.0, keep_last: int = 8) -> int:
         for f in root.iterdir():
             if not f.is_file():
                 continue
-            if f.name.startswith(("tts-", "audio-", "upload-")):
+            if f.name.startswith(("tts-", "audio-", "upload-", "voice-")):
                 groups.setdefault(f.name.split("-")[0], []).append(f)
         for prefix, files in groups.items():
             files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
