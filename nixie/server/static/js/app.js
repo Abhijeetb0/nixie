@@ -7,7 +7,7 @@ import { initChat } from "./chat.js";
 import { initVoice, voiceSupported } from "./voice.js";
 import {
   renderAgents, renderMemory, renderFeedback, renderProviders, renderToolStatus,
-  renderRequests, renderSession, renderSettings, initToolsPanel,
+  renderRequests, renderSession, renderSettings, initToolsPanel, initDiagnostics,
 } from "./panels.js";
 
 let OVERVIEW = null;
@@ -62,6 +62,7 @@ async function boot() {
   const chatApi = initChat(() => {});
   initToolsPanel();
   initVoiceUI(chatApi);
+  initDiagnostics();
 
   await loadOverview();
 

@@ -275,6 +275,18 @@
               <button id="notion-save" class="pill-btn">Save token</button>
             </div>
           </div>
+          <div class="card" id="health-card">
+            <div class="card-head">
+              <h2>🩺 <span data-i18n="set.health">System health</span></h2>
+              <div style="display:flex;gap:8px">
+                <button id="diag-run" class="pill-btn">▶ <span data-i18n="set.drun">Run</span></button>
+                <button id="diag-deep" class="pill-btn" title="Live provider pings + Chromium launch probe">🔬 <span data-i18n="set.ddeep">Deep</span></button>
+              </div>
+            </div>
+            <div id="diag-summary" class="muted small" style="margin-bottom:8px">Abhi run nahi hua — “Run” dabao</div>
+            <div id="diag-list" class="diag-list"></div>
+            <button id="diag-fix" class="grad-btn" style="display:none;margin-top:10px">🔧 <span data-i18n="set.dfix">Repair</span></button>
+          </div>
           <div class="card">
             <div class="card-head"><h2 data-i18n="set.data">Data</h2></div>
             <p class="muted mono small" id="data-dir"></p>

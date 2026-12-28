@@ -487,6 +487,18 @@ select:focus { border-color: var(--cyan); }
 
 /* ══ Phase 2: provider capability chips + model routing rows ══ */
 .pc-key { font-size: 11px; font-family: var(--mono); color: var(--muted); margin: 3px 0 2px; }
+
+/* ══ Phase 5: settings health panel ══ */
+.diag-list { display: flex; flex-direction: column; gap: 5px; max-height: 420px; overflow-y: auto; }
+.diag-row {
+  display: flex; gap: 8px; align-items: flex-start;
+  background: var(--bg2); border: 1px solid var(--border); border-radius: 9px;
+  padding: 6px 10px; font-size: 12.3px;
+}
+.diag-row .d-mark { flex: 0 0 auto; font-size: 12px; margin-top: 1px; }
+.diag-row .d-body { min-width: 0; overflow-wrap: break-word; line-height: 1.45; }
+.diag-row.warn { border-color: rgba(251, 191, 36, .35); }
+.diag-row.bad { border-color: rgba(248, 113, 113, .4); }
 .pc-caps { display: flex; gap: 5px; flex-wrap: wrap; margin: 4px 0 6px; }
 .cap-chip { font-size: 9.5px; font-family: var(--mono); color: var(--muted); background: var(--bg2); border: 1px solid var(--border); border-radius: 6px; padding: 2px 7px; }
 .cap-chip.on { color: #7dd3fc; border-color: rgba(125, 211, 252, .35); }
