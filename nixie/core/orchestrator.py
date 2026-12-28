@@ -244,6 +244,17 @@ class Orchestrator:
                 "task_usage", task_id=task_id, agent=agent_key,
                 usage={k: (dict(v) if isinstance(v, dict) else v) for k, v in ctx.usage.items()},
             )
+            # Phase 6: persist per-task usage so the Usage tab / `nixie usage`
+            # survive restarts — and tell live dashboards a new row landed.
+            try:
+                self.store.record_usage(
+                    task_id, agent_key, provider_label or "", model or "",
+                    ctx.usage.get("prompt", 0), ctx.usage.get("completion", 0),
+                    ctx.usage.get("calls", 0),
+                )
+                await self.bus.emit("usage_recorded", task_id=task_id, agent=agent_key, tokens=used)
+            except Exception:
+                pass
 
         # ---- learning reflection (fire & forget)
         if ctx.settings.get("auto_reflect", True) and (result.tool_calls or len(message) > 60):
