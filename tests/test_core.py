@@ -337,7 +337,7 @@ def test_settings_migration_swaps_dead_groq_models(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "SETTINGS_PATH", tmp_path / "settings.json")
     (tmp_path / "settings.json").write_text(
         '{"bindings": {"manager": {"provider": "groq", "model": "llama-3.3-70b-versatile"}},'
-        ' "vision_binding": {"provider": "groq", "model": "meta-llama/llama-4-scout-17b-16e-instruct"}},'
+        ' "vision_binding": {"provider": "groq", "model": "meta-llama/llama-4-scout-17b-16e-instruct"},'
         ' "stt_binding": {"provider": "groq", "model": "whisper-large-v3-turbo"}}',
         encoding="utf-8",
     )

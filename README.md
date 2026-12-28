@@ -132,7 +132,7 @@ Nixie ko Telegram pe le jao — updates + chat, kahin se bhi:
 Nixie ko tumhara Notion padhna + likhna sikhao:
 
 1. [notion.so/my-integrations](https://www.notion.so/my-integrations) → new integration → **internal token** copy karo
-2. Notion me jo pages chahiye unhe integration se connect karo (page `⋯` menu → **Connections** → apne integration)
+2. Notion me jo pages chahiye unhe integration se connect karo (page `⋯` menu → **Connections** → apna integration)
 3. Dashboard → **Settings → Integrations → Notion** → token paste karo
 4. Bas! Ab bolo: *"mera Notion search karo 'project plan'"* ya *"is page me notes jodo"* — researcher agent `notion_search` / `notion_read` / `notion_write` use karega
 
