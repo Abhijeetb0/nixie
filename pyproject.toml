@@ -38,6 +38,11 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest>=8.0", "pytest-asyncio>=0.23"]
 
+[tool.pytest.ini_options]
+# async tests use explicit @pytest.mark.asyncio markers (strict mode).
+# Install the dev extra first:  pip install -e ".[dev]"
+asyncio_mode = "strict"
+
 [project.scripts]
 nixie = "nixie.cli:main"
 

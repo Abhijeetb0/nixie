@@ -12,6 +12,14 @@ from typing import Any
 from ..tools import execute, schemas_for
 from ..core.config import get_logger
 
+# A reasoning model (gpt-oss-*) occasionally hides the answer in reasoning
+# tokens and returns empty content. Retrying a couple of times is cheap, but
+# silently burning ALL max_steps on empty replies is worse than failing fast
+# with a clear error — so after this many consecutive empty replies (plus
+# one more) the loop stops and reports ok=False/partial=True instead of
+# silently exhausting max_steps.
+MAX_CONSECUTIVE_EMPTY_REPLIES = 2
+
 
 @dataclass
 class AgentResult:
@@ -105,6 +113,7 @@ class BaseAgent:
         schemas = schemas_for(self.tools)
         tool_log: list[dict] = []
         final = ""
+        empty_replies = 0  # consecutive empty-content replies (reasoning-model hiccup)
 
         for _step in range(self.max_steps):
             try:
@@ -156,10 +165,33 @@ class BaseAgent:
             # no tool calls — this should be the final answer. But some
             # reasoning models (gpt-oss-*) occasionally return an empty
             # content with the answer hidden in reasoning tokens; treat an
-            # empty reply as "not done yet" and keep looping while steps
-            # remain instead of failing with a misleading out-of-steps error.
+            # empty reply as "not done yet" and retry a couple of times,
+            # then stop with a clear error instead of silently burning all
+            # max_steps.
             final = res.text
             if not final.strip():
+                empty_replies += 1
+                get_logger().warning(
+                    "agent=%s model=%s empty reply (%d/%d)",
+                    self.key, model, empty_replies, MAX_CONSECUTIVE_EMPTY_REPLIES,
+                )
+                if empty_replies > MAX_CONSECUTIVE_EMPTY_REPLIES:
+                    n = MAX_CONSECUTIVE_EMPTY_REPLIES
+                    err = (
+                        f"The model returned an empty reply {n}+ times in a row "
+                        "(reasoning models sometimes hide the answer in reasoning tokens). "
+                        "Please retry, or switch the model in Settings → Model Routing."
+                    )
+                    ctx.store.add_interaction(ctx.task_id, self.key, "agent", err[:8000])
+                    await ctx.bus.emit("agent_done", agent=self.key, name=self.name, ok=False)
+                    return AgentResult(
+                        reply=err,
+                        tool_calls=tool_log,
+                        agent=self.key,
+                        ok=False,
+                        error="model_empty_reply",
+                        partial=True,
+                    )
                 continue
             break
 

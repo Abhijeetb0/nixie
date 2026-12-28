@@ -41,6 +41,14 @@ def _cmd_start(args):
         print("\nbye bye~ 👋")
 
 
+LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")  # the only origins allowed to use the mic
+
+
+def _uri_host(uri: str) -> str:
+    """Host of a URI ('http://127.0.0.1:8317/chat' → '127.0.0.1')."""
+    return (uri or "").lower().split("//", 1)[-1].split("/", 1)[0].split(":")[0]
+
+
 def _gtk_media_permission_hook():
     """Linux desktop app: enable WebKit2 media-stream + handle the
     permission-request signal so the mic works inside pywebview/WebKit2GTK.
@@ -50,23 +58,43 @@ def _gtk_media_permission_hook():
     We walk the GTK widget tree after the window exists, enable media on
     every WebKit2.WebView and allow mic requests ONLY for the local Nixie
     origin (127.0.0.1/localhost) — remote origins are denied. Non-GTK
-    platforms (macOS/Windows) simply skip this hook."""
+    platforms (macOS/Windows) simply skip this hook.
+
+    CRITICAL: every namespace is pinned BEFORE `from gi.repository import …`.
+    The previous version imported Gtk unpinned, so on systems with GTK 4
+    installed PyGI auto-loaded Gtk 4.0 here; when webview.start() later called
+    gi.require_version('Gtk', '3.0') it crashed the whole app with:
+        ValueError: Namespace Gtk is already loaded with version 4.0
+        webview.errors.WebViewException: You must have either QT or GTK …
+    Pinning first makes this hook and pywebview agree on GTK 3 + WebKit2
+    (4.1 preferred, 4.0 as fallback — same order pywebview itself tries)."""
     try:
         import gi
 
+        gi.require_version("Gtk", "3.0")  # must match pywebview's GTK backend
+        gi.require_version("GLib", "2.0")
         try:
-            gi.require_version("WebKit2", "4.1")  # same order pywebview tries
+            gi.require_version("WebKit2", "4.1")
         except Exception:
             gi.require_version("WebKit2", "4.0")
         from gi.repository import GLib, Gtk, WebKit2
     except Exception:
-        return  # not Linux/GTK — nothing to do
+        return  # not Linux/GTK3 — nothing to do
 
     def _allow_local_mic(webview, req):
+        # ONLY user-media (mic/camera) requests from the local Nixie origin
+        # are allowed. Geolocation, notifications, clipboard etc. from any
+        # origin — and media requests from remote origins — are denied.
+        # (Guarded getattr: older WebKit2 bindings may lack the class.)
+        MediaReq = getattr(WebKit2, "UserMediaPermissionRequest", None)
+        if MediaReq is None or not isinstance(req, MediaReq):
+            try:
+                req.deny()
+            except Exception:
+                pass
+            return True
         try:
-            uri = (webview.get_uri() or "").lower()
-            host = uri.split("//", 1)[-1].split("/", 1)[0].split(":")[0]
-            if host in ("127.0.0.1", "localhost", "::1"):
+            if _uri_host(webview.get_uri() or "") in LOCAL_HOSTS:
                 req.allow()
             else:
                 req.deny()
@@ -132,12 +160,31 @@ def _pywebview_start_kwargs(icon) -> dict:
     return kwargs
 
 
+def _app_icon():
+    """Best icon for this platform, or None when it hasn't been generated yet
+    (install.sh / make_icons.py create them on first install — a fresh clone
+    or a pip install may not have them, and that must not crash startup)."""
+    from pathlib import Path
+
+    icons_dir = Path(__file__).parent / "assets" / "icons"
+    candidates = (("nixie-icon.ico", sys.platform == "win32"), ("nixie-icon.png", True))
+    for name, wanted in candidates:
+        if not wanted:  # .ico only helps on Windows
+            continue
+        p = icons_dir / name
+        try:
+            if p.is_file() and p.stat().st_size > 0:
+                return str(p)
+        except OSError:
+            continue
+    return None
+
+
 def _cmd_app(args):
     """Launch Nixie as a desktop app window (pywebview). Falls back to the
     browser if pywebview isn't installed."""
     import threading
     import time
-    from pathlib import Path
 
     import uvicorn
 
@@ -159,12 +206,7 @@ def _cmd_app(args):
     try:
         import webview  # pywebview
 
-        icon = None
-        icons_dir = Path(__file__).parent / "assets" / "icons"
-        if sys.platform == "win32" and (icons_dir / "nixie-icon.ico").is_file():
-            icon = str(icons_dir / "nixie-icon.ico")
-        elif (icons_dir / "nixie-icon.png").is_file():
-            icon = str(icons_dir / "nixie-icon.png")
+        icon = _app_icon()
 
         webview.create_window(
             f"Nixie — Agent OS (v{VERSION})",
