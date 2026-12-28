@@ -1,12 +1,14 @@
-"""Nixie CLI — `nixie start | app | chat | doctor | agents | config`."""
+"""Nixie CLI — `nixie start | app | chat | voice | doctor | agents | config`."""
 from __future__ import annotations
 
 import argparse
 import asyncio
+import re
 import sys
+import uuid
 
 from . import VERSION
-from .core.config import DEFAULT_PORT, load_settings
+from .core.config import DEFAULT_PORT, cache_dir, load_settings
 
 
 def _print_header(url: str, app_mode: bool = False):
@@ -297,6 +299,149 @@ def _cmd_chat(args):
         print("\nbye~ 👋")
 
 
+def _voice_device(raw):
+    """--device accepts a sounddevice index or an arecord device string."""
+    if raw is None or raw == "":
+        return None
+    try:
+        return int(raw)
+    except ValueError:
+        return raw
+
+
+_WAKE_RE = re.compile(r"\b(?:hey|hello|hi|aye|oye)?\s*nixie\b", re.I)
+_SLEEP_RE = re.compile(r"\b(?:so\s+jao|sleep|stop\s+listening|band\s+karo|bas)\b", re.I)
+
+
+def _cmd_voice(args):
+    """Phase 4: `nixie voice` — terminal voice mode.
+
+    Enter = start recording, Enter again = stop → Whisper STT → the crew →
+    the reply is spoken back through the first available player (ffplay /
+    mpv / paplay / aplay). --wake goes hands-free: a universal energy-VAD +
+    Whisper loop that only reacts to utterances containing the wake word —
+    works even where the browser has no SpeechRecognition."""
+    from .core.runtime import Runtime
+    from .core.voice import NativeRecorder, VoiceError, WakeDetector, _write_wav, iter_frames, play_file
+
+    rt = Runtime()
+    key = args.agent or "manager"
+    device = _voice_device(getattr(args, "device", None))
+    tts_on = not args.no_tts
+
+    async def speak_reply(text: str):
+        if not tts_on or not text:
+            return
+        try:
+            from .tools.media import speak_text
+
+            audio = await speak_text(text, rt.settings)
+            if not play_file(audio):
+                print("  ⚠️ no audio player found (install ffmpeg/mpv for spoken replies)")
+        except Exception as e:
+            print(f"  ⚠️ TTS: {e}")
+
+    async def handle(text: str):
+        print("  🧚 nixie thinking…")
+        result = await rt.orchestrator.handle(text, agent_key=key)
+        reply = result.get("reply", "") or "(no reply)"
+        print(f"\n  🧚 nixie > {reply}\n")
+        await speak_reply(reply)
+
+    async def transcribe(path) -> str:
+        from .tools.media import transcribe_file
+
+        try:
+            return (await transcribe_file(path, rt.settings, rt.providers)).strip()
+        finally:
+            path.unlink(missing_ok=True)
+
+    if args.wake:
+        print("🎤 wake mode — 'Hey Nixie …' bolo (Ctrl+C = exit)")
+
+        async def wake_run():
+            det = WakeDetector()
+            t_ms, buf, started = 0.0, [], False
+            armed = False  # True after the wake word — next utterance IS the command
+            for _frame, rms in iter_frames(device):
+                t_ms += 100.0
+                ev = det.feed(rms, t_ms)
+                if ev == "start":
+                    started, buf = True, []
+                    print("  🎙 listening…")
+                if started:
+                    buf.append(_frame)
+                if ev != "stop" or not buf:
+                    continue
+                path = cache_dir() / f"voice-{uuid.uuid4().hex[:8]}.wav"
+                _write_wav(path, b"".join(buf))
+                started, buf = False, []
+                text = await transcribe(path)
+                if not text:
+                    continue
+                print(f"  🗣 {text}")
+                if _SLEEP_RE.search(text):
+                    armed = False
+                    print("  😴 (sleep word — wapas 'Hey Nixie' bolo)")
+                    continue
+                if armed:
+                    armed = False
+                    await handle(text)
+                    continue
+                m = _WAKE_RE.search(text)
+                if not m:
+                    continue  # chatter that isn't for Nixie
+                cmd = text[m.end():].strip(" .,!?—-")
+                if cmd:
+                    await handle(cmd)
+                else:
+                    armed = True
+                    print("  🎤 haan bolo…")
+
+        try:
+            asyncio.run(wake_run())
+        except (KeyboardInterrupt, EOFError):
+            print("\nbye~ 👋")
+        except VoiceError as e:
+            print(f"\n❌ {e}")
+        return
+
+    # push-to-talk mode: Enter = record, Enter = stop
+    print(f"🎤 voice mode — Enter = record, Enter = stop • agent: {key} • type 'exit' + Enter to quit")
+    while True:
+        try:
+            line = input("\n⏎ Enter to talk (ya 'exit') > ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print("\nbye~ 👋")
+            return
+        if line.lower() == "exit":
+            print("bye~ 👋")
+            return
+        rec = NativeRecorder(device)
+        try:
+            rec.start()
+        except VoiceError as e:
+            print(f"  ❌ {e}")
+            return
+        print("  🔴 recording… Enter = stop")
+        try:
+            input()
+        except (EOFError, KeyboardInterrupt):
+            pass
+        try:
+            res = rec.stop()
+        except VoiceError as e:
+            print(f"  ⚠️ {e}")
+            continue
+        print(f"  🎙 {res['duration_s']}s — transcribing…")
+        text = asyncio.run(transcribe(rec.path))
+        if not text:
+            print("  (kuch samajh nahi aaya — phir se bolo)")
+            continue
+        print(f"  🗣 {text}")
+        asyncio.run(handle(text))
+
+
 def _cmd_doctor(args):
     from pathlib import Path
 
@@ -444,7 +589,7 @@ def _cmd_config(args):
             print(f"        - {m}")
     s = load_settings()
     print(f"\n  default provider: {s['default_provider']}")
-    print(f"  shell mode: {s['shell_mode']}  |  auto-learn: {s['auto_reflect']}  |  tts: {s['tts']['voice']}")
+    print(f"  shell mode: {s['shell_mode']}}  |  auto-learn: {s['auto_reflect']}  |  tts: {s['tts']['voice']}")
     print(f"  config files: ~/.nixie/settings.json, ~/.nixie/providers.json, .env")
 
 
@@ -469,6 +614,13 @@ def main(argv=None):
     p_chat = sub.add_parser("chat", help="terminal chat with the crew")
     p_chat.add_argument("--agent", default="manager")
     p_chat.set_defaults(func=_cmd_chat)
+
+    p_voice = sub.add_parser("voice", help="terminal VOICE chat (Enter = talk)")
+    p_voice.add_argument("--agent", default="manager")
+    p_voice.add_argument("--wake", action="store_true", help="hands-free: VAD + Whisper wake loop ('Hey Nixie …')")
+    p_voice.add_argument("--device", default=None, help="mic: sounddevice index or arecord device")
+    p_voice.add_argument("--no-tts", dest="no_tts", action="store_true", help="print replies without speaking")
+    p_voice.set_defaults(func=_cmd_voice)
 
     p_doc = sub.add_parser("doctor", help="health check")
     p_doc.set_defaults(func=_cmd_doctor)
