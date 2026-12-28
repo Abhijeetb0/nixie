@@ -69,12 +69,12 @@ def system_info(ctx):
 
 @tool(
     "system_download_media",
-    "Download a video (e.g. a YouTube URL) to ~/Downloads/nixie using yt-dlp. audio_only=true for MP3.",
+    "Download a video (YouTube etc.) to ~/Downloads/nixie via yt-dlp. audio_only=true for MP3.",
     {
         "type": "object",
         "properties": {
             "url": {"type": "string"},
-            "audio_only": {"type": "boolean", "description": "Download only audio as mp3 (default false)"},
+            "audio_only": {"type": "boolean", "description": "Audio only as mp3"},
         },
         "required": ["url"],
     },
