@@ -8,15 +8,31 @@ When one model fails hard (HTTP error, rate-limit storm, repeated empty
 replies) the agent hops to the next model in the chain, emitting a
 model_fallback event each hop. Providers that recently failed are on
 cooldown and get tried last until they recover.
+
+Phase 3.5 hardening on top of that loop:
+- anti-loop guardrails (core.guardrails.ToolLedger): duplicate calls get
+  their cached result back with a hint, 3rd repeats are blocked, and
+  per-tool caps stop runaway web_search storms
+- wall-clock deadlines (subtask_timeout_s / task_timeout_s): instead of
+  looping for 8+ minutes the agent stops and SYNTHESIZES what it has
+- budget-aware handoff: crossing the SOFT token threshold (default 70%)
+  mid-work compacts everything into a handoff packet and moves the rest
+  of the task to the next healthy model in the chain with a tight step
+  budget — the task finishes cleanly instead of dying at 100%
+- forced synthesis: step/cap/deadline/budget exhaustion triggers ONE
+  final LLM call with tools=None over the collected facts, so the user
+  gets a real useful answer instead of "token_budget_exceeded"
 """
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import dataclass, field
 from typing import Any
 
 from ..tools import execute, schemas_for
 from ..core.config import get_logger
+from .guardrails import ToolLedger, collected_facts, handoff_packet
 
 # A reasoning model (gpt-oss-*) occasionally hides the answer in reasoning
 # tokens and returns empty content. Retrying a couple of times is cheap, but
@@ -25,6 +41,13 @@ from ..core.config import get_logger
 # one more) the loop stops and reports ok=False/partial=True instead of
 # silently exhausting max_steps.
 MAX_CONSECUTIVE_EMPTY_REPLIES = 2
+
+# the forced-synthesis turn: one final call, tools disabled
+_SYNTH_SYSTEM_SUFFIX = (
+    "\n\n[FINAL TURN — your tools are DISABLED for this reply. Write the final, useful "
+    "answer for the user RIGHT NOW from the collected facts. If something essential "
+    "is missing, say so honestly instead of pretending.]"
+)
 
 
 class ModelFailed(Exception):
@@ -47,6 +70,9 @@ class AgentResult:
     provider: str = ""     # its provider name
     is_fallback: bool = False   # True = a fallback model answered, not the primary
     fallback_from: str = ""     # "provider/model" that failed before the hop
+    handoff_from: str = ""      # "provider/model" that ran out of soft budget
+    handoff_to: str = ""        # "provider/model" that finished the work
+    handoff_reason: str = ""    # why the handoff happened ("soft_token_budget")
     usage: dict = field(default_factory=dict)  # token usage for this agent run
 
 
@@ -131,6 +157,108 @@ def _over_budget(ctx) -> bool:
     if not limit:
         return False
     return (ledger.get("prompt", 0) + ledger.get("completion", 0)) > limit
+
+
+def _usage_totals(ctx) -> tuple[int, int]:
+    """(tokens used by the whole task tree so far, budget limit — 0 = off)."""
+    ledger = getattr(ctx, "usage", None)
+    used = (ledger.get("prompt", 0) + ledger.get("completion", 0)) if isinstance(ledger, dict) else 0
+    return used, _budget_limit(getattr(ctx, "settings", None))
+
+
+def _handoff_threshold(settings: dict | None) -> float:
+    """Soft budget fraction that triggers a model handoff (0 = disabled)."""
+    try:
+        v = float((settings or {}).get("budget_handoff_threshold", 0.70) or 0)
+    except (TypeError, ValueError):
+        v = 0.70
+    return v
+
+
+def _subtask_timeout(settings: dict | None) -> float:
+    try:
+        return max(0.0, float((settings or {}).get("subtask_timeout_s", 45) or 45))
+    except (TypeError, ValueError):
+        return 45.0
+
+
+def _handoff_target(chain: list[tuple], cur_provider, cur_model):
+    """Next healthy model for a budget handoff — prefers a DIFFERENT provider
+    (fresh TPM headroom) and never picks the model we're already on or one
+    on cooldown. The chain is user-configured, so every candidate already
+    matches the binding's capabilities (vision work never lands here)."""
+    from .llm.provider import cooldown_remaining
+
+    cur_name = getattr(cur_provider, "name", "")
+    cands = []
+    for p, m in chain or []:
+        if m == cur_model and getattr(p, "name", "") == cur_name:
+            continue
+        if not getattr(p, "has_key", True):
+            continue
+        if cooldown_remaining(getattr(p, "name", "")) > 0:
+            continue
+        cands.append((p, m, getattr(p, "name", "") != cur_name))
+    for p, m, diff in (c for c in cands if c[2]):
+        return p, m
+    for p, m, _ in cands:
+        return p, m
+    return None
+
+
+async def _forced_synthesis(agent, ctx, provider, model, task, tool_log, reason: str) -> AgentResult:
+    """The no-empty-failure final turn: ONE LLM call with tools=None over the
+    compact collected facts, so step/cap/deadline/budget exhaustion still
+    yields a real answer instead of discarding all the work. If even this
+    call fails or comes back empty, falls back to the deterministic digest
+    of what the tools collected (and only then to an honest failure)."""
+    packet = handoff_packet(task, tool_log, remaining="write the final answer now")
+    try:
+        res = await provider.chat(
+            [{"role": "system", "content": agent.system_prompt + _SYNTH_SYSTEM_SUFFIX},
+             {"role": "user", "content": packet}],
+            model=model,
+            tools=None,
+            temperature=agent.temperature,
+            max_tokens=1024,
+        )
+        _track_usage(ctx, res, provider, model)
+        text = str(getattr(res, "text", "") or "").strip()
+    except Exception as e:
+        get_logger().warning("agent=%s forced synthesis failed: %s", agent.key, e)
+        text = ""
+
+    if text:
+        ctx.store.add_interaction(ctx.task_id, agent.key, "agent", text[:8000])
+        await ctx.bus.emit("agent_done", agent=agent.key, name=agent.name, model=model)
+        return AgentResult(
+            reply=text, tool_calls=tool_log, agent=agent.key,
+            ok=True, partial=True, error=f"forced_synthesis:{reason}",
+            model=model, provider=getattr(provider, "name", ""),
+        )
+    facts = collected_facts(tool_log)
+    if facts:
+        reply = f"Best-effort answer (stopped early — {reason}):\n\n{facts}"
+        ctx.store.add_interaction(ctx.task_id, agent.key, "agent", reply[:8000])
+        await ctx.bus.emit("agent_done", agent=agent.key, name=agent.name, model=model)
+        return AgentResult(
+            reply=reply, tool_calls=tool_log, agent=agent.key,
+            ok=True, partial=True, error=f"forced_synthesis:{reason}",
+            model=model, provider=getattr(provider, "name", ""),
+        )
+    # nothing collected at all — keep the honest partial-failure semantics
+    final = (
+        "I worked on this but ran out of steps before a final answer — ask me to continue."
+        if reason == "ran_out_of_steps"
+        else f"I worked on this but hit the {reason} limit before finishing — ask me to continue."
+    )
+    ctx.store.add_interaction(ctx.task_id, agent.key, "agent", final[:8000])
+    await ctx.bus.emit("agent_done", agent=agent.key, name=agent.name, ok=False)
+    return AgentResult(
+        reply=final, tool_calls=tool_log, agent=agent.key,
+        ok=False, error=reason, partial=True,
+        model=model, provider=getattr(provider, "name", ""),
+    )
 
 
 class BaseAgent:
@@ -228,6 +356,7 @@ class BaseAgent:
                 return await self._run_once(
                     task, ctx, provider, model, tool_log,
                     is_fallback=idx > 0, fallback_from=fallback_from,
+                    chain=chain,
                 )
             except ModelFailed as e:
                 last_reason = str(e)
@@ -255,24 +384,45 @@ class BaseAgent:
     async def _run_once(
         self, task: str, ctx, provider, model, tool_log: list,
         is_fallback: bool = False, fallback_from: str = "",
+        chain: list | None = None, step_cap: int | None = None,
+        seed_messages: list | None = None, handoff_meta: dict | None = None,
     ) -> AgentResult:
         """The agent loop against ONE provider/model. Raises ModelFailed when
-        the model itself is unusable so run() can hop to the next one."""
+        the model itself is unusable so run() can hop to the next one.
+        Phase 3.5: guarded tool calls, wall-clock deadlines, budget handoff
+        and forced synthesis all live in this loop."""
         mem_block = ctx.learner.memory_context(task)
         system = self.system_prompt + (f"\n\n{mem_block}" if mem_block else "")
-        msgs: list[dict] = [
+        msgs: list[dict] = seed_messages or [
             {"role": "system", "content": system},
             {"role": "user", "content": task},
         ]
         schemas = schemas_for(self.tools)
+        ledger: ToolLedger | None = getattr(ctx, "tool_ledger", None)
         final = ""
         empty_replies = 0  # consecutive empty-content replies (reasoning-model hiccup)
+        subtask_id = id(ctx)  # per-subtask cap scope (parallel plan steps get their own)
+        steps = self.max_steps if step_cap is None else max(1, min(self.max_steps, step_cap))
+        t0 = time.monotonic()
+        sub_timeout = _subtask_timeout(getattr(ctx, "settings", None))
+        task_deadline = float(getattr(ctx, "deadline", 0) or 0)
 
-        for _step in range(self.max_steps):
+        for _step in range(steps):
+            # wall-clock deadline (per-subtask or whole-task) — stop burning
+            # time and synthesize the best-effort answer instead of hanging
+            deadline = 0.0
+            if task_deadline:
+                deadline = min(task_deadline, t0 + sub_timeout) if sub_timeout else task_deadline
+            elif sub_timeout:
+                deadline = t0 + sub_timeout
+            if deadline and time.monotonic() >= deadline:
+                reason = "task_deadline" if task_deadline and time.monotonic() >= task_deadline else "subtask_deadline"
+                return await _forced_synthesis(self, ctx, provider, model, task, tool_log, reason)
+
             if _over_budget(ctx):
                 limit = _budget_limit(ctx.settings)
-                ledger = getattr(ctx, "usage", {}) or {}
-                used = ledger.get("prompt", 0) + ledger.get("completion", 0)
+                ledger_u = getattr(ctx, "usage", {}) or {}
+                used = ledger_u.get("prompt", 0) + ledger_u.get("completion", 0)
                 err = (
                     f"Token budget exceeded: this task has used {used:,} tokens "
                     f"(limit: {limit:,}). Start a new task, simplify it, or raise "
@@ -295,6 +445,49 @@ class BaseAgent:
                 raise ModelFailed(err, code="llm_error") from e
             _track_usage(ctx, res, provider, model)
 
+            # ---- budget-aware handoff: the SOFT threshold crossed mid-work
+            # (still under the hard limit) → compact + hop to the next healthy
+            # model with a tight step budget; no candidate → forced synthesis
+            # on the current model right now.
+            if res.tool_calls and not handoff_meta and not getattr(ctx, "handoff_done", False):
+                used, limit = _usage_totals(ctx)
+                thr = _handoff_threshold(getattr(ctx, "settings", None))
+                if limit and thr and thr * limit <= used <= limit:
+                    cur_label = f"{getattr(provider, 'name', '')}/{model}"
+                    target = _handoff_target(chain or [(provider, model)], provider, model)
+                    if target:
+                        tp, tm = target
+                        ctx.handoff_done = True  # one handoff per task tree, ever
+                        await ctx.bus.emit(
+                            "budget_handoff",
+                            agent=self.key,
+                            handoff_from=cur_label,
+                            handoff_to=f"{getattr(tp, 'name', '')}/{tm}",
+                            handoff_reason="soft_token_budget",
+                            used=used, limit=limit,
+                        )
+                        get_logger().info(
+                            "agent=%s budget handoff %s → %s/%s (%d/%d tokens)",
+                            self.key, cur_label, getattr(tp, "name", ""), tm, used, limit,
+                        )
+                        return await self._run_once(
+                            task, ctx, tp, tm, tool_log,
+                            is_fallback=True, fallback_from=cur_label,
+                            chain=chain, step_cap=3,
+                            seed_messages=[
+                                {"role": "system", "content": system},
+                                {"role": "user", "content": handoff_packet(task, tool_log)},
+                            ],
+                            handoff_meta={
+                                "from": cur_label,
+                                "to": f"{getattr(tp, 'name', '')}/{tm}",
+                                "reason": "soft_token_budget",
+                            },
+                        )
+                    return await _forced_synthesis(
+                        self, ctx, provider, model, task, tool_log, "token_budget_soft"
+                    )
+
             if res.tool_calls:
                 msgs.append(res.assistant_msg)
                 for tc in res.tool_calls:
@@ -310,7 +503,34 @@ class BaseAgent:
                         tool=tc["name"],
                         args=json.dumps(args, ensure_ascii=False, default=str)[:300],
                     )
-                    out = await execute(tc["name"], args, ctx)
+                    # anti-loop guardrails: duplicates return the cached
+                    # result (with a hint), capped/repeat calls are blocked
+                    out = None
+                    verdict = (
+                        ledger.check(self.key, subtask_id, tc["name"], args, getattr(ctx, "settings", None))
+                        if ledger is not None
+                        else None
+                    )
+                    if verdict is not None:
+                        out = verdict
+                        if verdict.get("blocked") or verdict.get("cached"):
+                            guard_ev = {
+                                "agent": self.key,
+                                "tool": tc["name"],
+                                "guard": verdict.get("guard", "duplicate"),
+                                "message": str(verdict.get("error") or verdict.get("hint") or "")[:200],
+                            }
+                            if ledger is not None:
+                                ledger.note_guard(guard_ev)
+                            await ctx.bus.emit("loop_guard_triggered", **guard_ev)
+                            get_logger().info(
+                                "agent=%s loop_guard %s tool=%s — %s",
+                                self.key, guard_ev["guard"], tc["name"], guard_ev["message"][:120],
+                            )
+                    else:
+                        out = await execute(tc["name"], args, ctx)
+                        if ledger is not None:
+                            ledger.record(self.key, subtask_id, tc["name"], args, out)
                     ok_flag = bool(out.get("ok"))
                     tool_log.append({"tool": tc["name"], "args": args, "ok": ok_flag, "result": out})
                     await ctx.bus.emit(
@@ -354,26 +574,18 @@ class BaseAgent:
             break
 
         if not final:
-            final = "I worked on this but ran out of steps before a final answer — ask me to continue."
-            ctx.store.add_interaction(ctx.task_id, self.key, "agent", final[:8000])
-            await ctx.bus.emit("agent_done", agent=self.key, name=self.name, ok=False)
-            return AgentResult(
-                reply=final,
-                tool_calls=tool_log,
-                agent=self.key,
-                ok=False,
-                error="ran_out_of_steps",
-                partial=True,
-                model=model,
-                provider=getattr(provider, "name", ""),
+            # steps (or the tight handoff step budget) ran out — one forced
+            # synthesis turn instead of throwing the collected work away
+            return await _forced_synthesis(
+                self, ctx, provider, model, task, tool_log, "ran_out_of_steps"
             )
         ctx.store.add_interaction(ctx.task_id, self.key, "agent", final[:8000])
         await ctx.bus.emit("agent_done", agent=self.key, name=self.name, model=model)
-        ledger = getattr(ctx, "usage", None)
+        ledger_u = getattr(ctx, "usage", None)
         my_usage = {}
-        if isinstance(ledger, dict):
+        if isinstance(ledger_u, dict):
             # this agent's calls = ledger minus what was already there at entry
-            my_usage = dict(ledger)
+            my_usage = dict(ledger_u)
         return AgentResult(
             reply=final,
             tool_calls=tool_log,
@@ -382,5 +594,8 @@ class BaseAgent:
             provider=getattr(provider, "name", ""),
             is_fallback=is_fallback,
             fallback_from=fallback_from,
+            handoff_from=(handoff_meta or {}).get("from", ""),
+            handoff_to=(handoff_meta or {}).get("to", ""),
+            handoff_reason=(handoff_meta or {}).get("reason", ""),
             usage=my_usage,
         )
