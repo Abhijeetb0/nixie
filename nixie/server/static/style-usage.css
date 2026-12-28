@@ -1,0 +1,12 @@
+/* ══ Phase 6: usage tab + chat token badge ══ */
+.usage-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 14px; }
+.usage-chart { display: flex; align-items: flex-end; gap: 6px; height: 180px; padding: 8px 0 0; }
+.u-bar-wrap { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 4px; }
+.u-bar { width: 100%; max-width: 46px; border-radius: 6px 6px 2px 2px; background: var(--grad); min-height: 4px; }
+.u-bar-lbl { font-size: 9.5px; color: var(--muted); font-family: var(--mono); white-space: nowrap; }
+.u-row { display: flex; gap: 8px; align-items: center; padding: 4px 0; }
+.u-row-label { flex: 0 0 42%; min-width: 0; font-size: 10.5px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.u-row-bar { flex: 1; height: 8px; background: var(--bg2); border-radius: 99px; overflow: hidden; }
+.u-row-bar > div { height: 100%; background: linear-gradient(90deg, var(--cyan), var(--violet)); border-radius: 99px; }
+.u-row-val { flex: 0 0 auto; font-size: 10.5px; color: var(--muted); }
+.tok-badge { font-family: var(--mono); font-size: 10px; background: rgba(167, 139, 250, .12); color: var(--violet); padding: 2px 7px; border-radius: 6px; border: 1px solid rgba(167, 139, 250, .3); }
