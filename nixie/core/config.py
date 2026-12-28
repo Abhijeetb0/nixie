@@ -50,6 +50,7 @@ def outputs_dir() -> Path:
     """Charts, scraped data and other agent outputs."""
     return _sub("outputs")
 
+
 DB_PATH = data_dir() / "nixie.db"
 SETTINGS_PATH = nixie_home() / "settings.json"
 PROVIDERS_PATH = nixie_home() / "providers.json"
