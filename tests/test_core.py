@@ -337,7 +337,7 @@ def test_settings_migration_swaps_dead_groq_models(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "SETTINGS_PATH", tmp_path / "settings.json")
     (tmp_path / "settings.json").write_text(
         '{"bindings": {"manager": {"provider": "groq", "model": "llama-3.3-70b-versatile"}},'
-        ' "vision_binding": {"provider": "groq", "model": "meta-llama/llama-4-scout-17b-16e-instruct"},'
+        ' "vision_binding": {"provider": "groq", "model": "meta-llama/llama-4-scout-17b-16e-instruct"}},'
         ' "stt_binding": {"provider": "groq", "model": "whisper-large-v3-turbo"}}',
         encoding="utf-8",
     )
@@ -496,3 +496,212 @@ async def test_agent_empty_reply_keeps_trying():
     res = await agent.run("hi", ctx)
     assert res.ok is True
     assert res.reply == "the real answer"
+
+
+# ── Phase 1.5: GTK media permission hook + agent empty-reply cap
+def _fake_gi_stack(monkeypatch):
+    """Install a fake `gi` + `gi.repository` and return
+    (import_order, callbacks, local_webview, MediaReqClass, OtherReqClass).
+
+    import_order records every gi.require_version() AND every namespace
+    actually imported from gi.repository, in order — so tests can prove the
+    Gtk 3.0 pin happens BEFORE `from gi.repository import Gtk`."""
+    import sys
+    import types
+
+    order: list = []
+    store: dict = {}
+
+    class FakeSettings:
+        def set_enable_media_stream(self, v):
+            pass
+
+        def set_enable_webaudio(self, v):
+            pass
+
+        def set_media_playback_requires_user_gesture(self, v):
+            pass
+
+    class FakeWebView:
+        def __init__(self, uri="http://127.0.0.1:8317/chat"):
+            self.uri = uri
+            self.handler = None
+            self._settings = FakeSettings()
+
+        def get_uri(self):
+            return self.uri
+
+        def get_settings(self):
+            return self._settings
+
+        def connect(self, signal, handler):
+            assert signal == "permission-request"
+            self.handler = handler
+
+        def get_children(self):
+            return []
+
+    class _UserMediaPermissionRequest:
+        pass  # what WebKit2 exposes; the hook guards via getattr
+
+    class _OtherPermissionRequest:
+        pass  # e.g. geolocation / notifications
+
+    local_wv = FakeWebView("http://127.0.0.1:8317/chat")
+
+    class _FakeWindow:
+        def get_children(self):
+            return [local_wv]
+
+    class FakeGtkWindow:
+        @staticmethod
+        def list_toplevels():
+            return [_FakeWindow()]
+
+    gi = types.ModuleType("gi")
+    gi.require_version = lambda ns, ver: order.append(("req", ns, ver))
+    repo = types.ModuleType("gi.repository")
+    _objs = {
+        "GLib": types.SimpleNamespace(timeout_add=lambda ms, fn: store.__setitem__("poll", fn)),
+        "Gtk": types.SimpleNamespace(Window=FakeGtkWindow),
+        "WebKit2": types.SimpleNamespace(
+            WebView=FakeWebView, UserMediaPermissionRequest=_UserMediaPermissionRequest
+        ),
+    }
+
+    def _repo_getattr(name):
+        if name not in _objs:  # __path__/__spec__ etc. from the import machinery
+            raise AttributeError(name)
+        order.append(("import", name))
+        return _objs[name]
+
+    repo.__getattr__ = _repo_getattr  # PEP 562 module-level __getattr__
+    gi.repository = repo
+    monkeypatch.setitem(sys.modules, "gi", gi)
+    monkeypatch.setitem(sys.modules, "gi.repository", repo)
+    return order, store, local_wv, _UserMediaPermissionRequest, _OtherPermissionRequest
+
+
+def test_gtk_media_permission_hook_pins_gtk3_before_import(monkeypatch):
+    """Live regression (crash on Ubuntu with GTK4 installed): the hook must
+    pin Gtk to 3.0 BEFORE importing Gtk. Unpinned, PyGI auto-loads GTK 4.0
+    here and webview.start() later dies with:
+        ValueError: Namespace Gtk is already loaded with version 4.0"""
+    from nixie.cli import _gtk_media_permission_hook
+
+    order, store, _, _, _ = _fake_gi_stack(monkeypatch)
+    _gtk_media_permission_hook()
+    assert "poll" in store, "GLib.timeout_add was never registered"
+    assert store["poll"]() is False  # first tick finds the window → one-shot
+
+    gtk_pin = next(i for i, e in enumerate(order) if e[0] == "req" and e[1] == "Gtk")
+    first_import = next(i for i, e in enumerate(order) if e[0] == "import")
+    assert gtk_pin < first_import, "Gtk must be pinned to 3.0 before any gi.repository import"
+    assert ("req", "Gtk", "3.0") in [e for e in order if e[0] == "req"]
+    # WebKit2: 4.1 preferred, 4.0 fallback — the same order pywebview tries
+    wk = [e for e in order if e[0] == "req" and e[1] == "WebKit2"]
+    assert wk and wk[0][2] == "4.1"
+
+
+def test_allow_local_mic_only_allows_local_user_media(monkeypatch):
+    """_allow_local_mic must allow ONLY user-media (mic/camera) requests from
+    the local Nixie origin — geolocation/notifications are denied everywhere
+    and media from remote origins is denied too."""
+    from nixie.cli import _gtk_media_permission_hook
+
+    _, store, local_wv, MediaReq, OtherReq = _fake_gi_stack(monkeypatch)
+    _gtk_media_permission_hook()
+    store["poll"]()
+    handler = local_wv.handler
+    assert handler is not None, "permission-request handler was never connected"
+
+    class _Req:
+        def __init__(self, base):
+            self.base = base
+            self.decision = None
+
+        def allow(self):
+            self.decision = "allow"
+
+        def deny(self):
+            self.decision = "deny"
+
+    class MediaRequest(_Req, MediaReq):
+        pass
+
+    class GeoRequest(_Req, OtherReq):
+        pass
+
+    r = MediaRequest(MediaReq)
+    assert handler(local_wv, r) is True
+    assert r.decision == "allow"  # local origin + user-media → allowed
+
+    remote = MediaRequest(MediaReq)
+    remote_wv = type(local_wv)("https://evil.example.com/app")
+    handler(remote_wv, remote)
+    assert remote.decision == "deny"  # remote origin → denied
+
+    geo = GeoRequest(OtherReq)
+    handler(local_wv, geo)
+    assert geo.decision == "deny"  # non-media request → denied even locally
+
+
+@pytest.mark.asyncio
+async def test_agent_caps_empty_replies():
+    """An always-empty model must fail fast with a clear model_empty_reply
+    error instead of silently burning every remaining max_step."""
+    from types import SimpleNamespace
+
+    from nixie.core.agent import MAX_CONSECUTIVE_EMPTY_REPLIES, BaseAgent
+
+    class _Bus:
+        async def emit(self, *a, **k):
+            pass
+
+    class _Store:
+        def add_interaction(self, *a, **k):
+            pass
+
+    class _Learner:
+        def memory_context(self, *a, **k):
+            return ""
+
+    calls = {"n": 0}
+
+    class _Prov:
+        has_key = True
+
+        async def chat(self, *a, **k):
+            calls["n"] += 1
+            return SimpleNamespace(tool_calls=[], text="", assistant_msg={})
+
+    ctx = SimpleNamespace(
+        task_id=1, depth=0, store=_Store(), bus=_Bus(), learner=_Learner(),
+        providers=SimpleNamespace(get=lambda name: _Prov()),
+        settings={"bindings": {"t": {"provider": "groq", "model": "m"}}, "default_provider": "groq"},
+    )
+    agent = BaseAgent("t", "T", "x", "r", "sys", tools=[], max_steps=8)
+    res = await agent.run("hi", ctx)
+    assert res.ok is False
+    assert res.partial is True
+    assert res.error == "model_empty_reply"
+    # the tolerated retries + the one that trips the cap — far short of 8
+    assert calls["n"] == MAX_CONSECUTIVE_EMPTY_REPLIES + 1
+
+
+def test_app_icon_graceful_when_missing(tmp_path, monkeypatch):
+    """A fresh clone / pip install may not have generated icons yet —
+    startup must skip the icon instead of crashing (or passing a 0-byte file
+    to webview.start)."""
+    from nixie import cli
+
+    monkeypatch.setattr(cli, "__file__", str(tmp_path / "cli.py"))
+    assert cli._app_icon() is None  # no icons dir at all
+    icons = tmp_path / "assets" / "icons"
+    icons.mkdir(parents=True)
+    assert cli._app_icon() is None  # dir exists, no icon yet
+    (icons / "nixie-icon.png").write_bytes(b"")  # zero-byte placeholder
+    assert cli._app_icon() is None
+    (icons / "nixie-icon.png").write_bytes(b"\x89PNG")  # real (tiny) icon
+    icon = cli._app_icon()
+    assert icon is not None and icon.endswith("nixie-icon.png")
