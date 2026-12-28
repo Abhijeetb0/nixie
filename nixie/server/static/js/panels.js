@@ -1,5 +1,5 @@
 // Panels: agents, memory, requests, providers, tools, settings, integrations
-import { api, toast, esc } from "./api.js";
+import { api, toast, esc, safeStorage } from "./api.js";
 import { t } from "./i18n.js";
 
 const VOICES = [
@@ -12,7 +12,7 @@ const VOICES = [
   ["en-GB-SoniaNeural", "Sonia — UK female"],
 ];
 
-// ═══════════════════════ AGENTS ═══════════════════════
+// ══ AGENTS ══
 export function renderAgents(agents, allTools, providers, callbacks) {
   const grid = document.getElementById("agents-grid");
   grid.innerHTML = "";
@@ -136,7 +136,7 @@ function newAgentModal(allTools, providers, reload) {
         <label>Model (provider + model id)</label>
         <div style="display:flex;gap:8px">
           <select id="na-prov" style="flex:1">${providers.map((p) => `<option value="${esc(p.name)}">${esc(p.label)}</option>`).join("")}</select>
-          <input id="na-model" class="mono" style="flex:1" placeholder="llama-3.3-70b-versatile" />
+          <input id="na-model" class="mono" style="flex:1" placeholder="qwen/qwen3.8-27b" />
         </div>
         <label>Tools</label>
         <div class="checks">${allTools.filter((x) => x !== "delegate").map((x) => `<label><input type="checkbox" value="${esc(x)}"> ${esc(x)}</label>`).join("")}</div>
@@ -170,7 +170,7 @@ function newAgentModal(allTools, providers, reload) {
   };
 }
 
-// ═══════════════════════ REQUESTS ═══════════════════════
+// ══ REQUESTS ══
 let reqFilter = "";
 
 export async function renderRequests(agentFilter = reqFilter) {
@@ -240,7 +240,7 @@ export async function renderRequests(agentFilter = reqFilter) {
   });
 }
 
-// ═══════════════════════ MEMORY ═══════════════════════
+// ══ MEMORY ══
 export function renderMemory(memories, stats) {
   const chips = document.getElementById("mem-chips");
   chips.innerHTML = `<div class="chip"><span>total</span><b>${stats.total || 0}</b></div>` +
@@ -332,7 +332,7 @@ export function renderFeedback(items) {
   });
 }
 
-// ═══════════════════════ PROVIDERS ═══════════════════════
+// ══ PROVIDERS ══
 export function renderProviders(providers, reload) {
   const grid = document.getElementById("providers-grid");
   grid.innerHTML = "";
@@ -423,7 +423,7 @@ function newProviderModal(reload) {
   };
 }
 
-// ═══════════════════════ TOOLS ═══════════════════════
+// ══ TOOLS ══
 export function renderToolStatus(tools) {
   const el = document.getElementById("tool-status");
   el.innerHTML = "";
@@ -538,7 +538,7 @@ export function initToolsPanel() {
   loadFiles();
 }
 
-// ═══════════════════════ SETTINGS ═══════════════════════
+// ══ SETTINGS ══
 export function renderSettings(settings, providers, agents, callbacks = {}) {
   const s = settings;
   const lang = document.getElementById("set-lang");
@@ -572,9 +572,9 @@ export function renderSettings(settings, providers, agents, callbacks = {}) {
   // wake word preference
   const wakeChk = document.getElementById("set-wake");
   if (wakeChk) {
-    wakeChk.checked = localStorage.getItem("nixie-wake") === "on";
+    wakeChk.checked = safeStorage.get("nixie-wake") === "on";
     wakeChk.onchange = () => {
-      localStorage.setItem("nixie-wake", wakeChk.checked ? "on" : "off");
+      safeStorage.set("nixie-wake", wakeChk.checked ? "on" : "off");
       callbacks.onWakeChange && callbacks.onWakeChange(wakeChk.checked);
     };
   }
@@ -637,7 +637,7 @@ export function renderSettings(settings, providers, agents, callbacks = {}) {
   renderIntegrations();
 }
 
-// ═══════════════════════ INTEGRATIONS ═══════════════════════
+// ══ INTEGRATIONS ══
 export function renderIntegrations() {
   const saveBtn = document.getElementById("tg-save");
   if (!saveBtn) return;
