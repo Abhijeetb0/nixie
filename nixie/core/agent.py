@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..tools import execute, schemas_for
+from ..core.config import get_logger
 
 
 @dataclass
@@ -19,6 +20,7 @@ class AgentResult:
     agent: str
     ok: bool = True
     error: str = ""
+    partial: bool = False  # True = ran out of steps before a final answer
 
 
 def _compact_tool_output(out: dict, max_chars: int = 16000) -> str:
@@ -111,6 +113,7 @@ class BaseAgent:
                 )
             except Exception as e:
                 err = f"LLM call failed: {e}"
+                get_logger().warning("agent=%s model=%s %s", self.key, model, err)
                 await ctx.bus.emit("agent_done", agent=self.key, ok=False)
                 return AgentResult(reply=err, tool_calls=tool_log, agent=self.key, ok=False, error=err)
 
@@ -150,11 +153,28 @@ class BaseAgent:
                     )
                 continue
 
+            # no tool calls — this should be the final answer. But some
+            # reasoning models (gpt-oss-*) occasionally return an empty
+            # content with the answer hidden in reasoning tokens; treat an
+            # empty reply as "not done yet" and keep looping while steps
+            # remain instead of failing with a misleading out-of-steps error.
             final = res.text
+            if not final.strip():
+                continue
             break
 
         if not final:
             final = "I worked on this but ran out of steps before a final answer — ask me to continue."
+            ctx.store.add_interaction(ctx.task_id, self.key, "agent", final[:8000])
+            await ctx.bus.emit("agent_done", agent=self.key, name=self.name, ok=False)
+            return AgentResult(
+                reply=final,
+                tool_calls=tool_log,
+                agent=self.key,
+                ok=False,
+                error="ran_out_of_steps",
+                partial=True,
+            )
         ctx.store.add_interaction(ctx.task_id, self.key, "agent", final[:8000])
         await ctx.bus.emit("agent_done", agent=self.key, name=self.name)
         return AgentResult(reply=final, tool_calls=tool_log, agent=self.key)
