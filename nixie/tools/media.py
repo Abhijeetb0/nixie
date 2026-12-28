@@ -234,12 +234,12 @@ async def media_transcribe(ctx, path: str):
 
 @tool(
     "media_video_analyze",
-    "Analyze a video file: keyframes + audio transcript → detailed understanding. Can answer questions about it.",
+    "Analyze a video file (keyframes + audio) and answer a question about it.",
     {
         "type": "object",
         "properties": {
             "path": {"type": "string"},
-            "question": {"type": "string", "description": "Optional question; default = summarize"},
+            "question": {"type": "string", "description": "Optional (default: summarize)"},
         },
         "required": ["path"],
     },
@@ -255,12 +255,12 @@ async def media_video_analyze(ctx, path: str, question: str = ""):
 
 @tool(
     "media_image_analyze",
-    "Look at an image file on the laptop and answer questions / describe it.",
+    "Look at an image file and answer a question about it.",
     {
         "type": "object",
         "properties": {
             "path": {"type": "string"},
-            "question": {"type": "string", "description": "Optional question; default = describe"},
+            "question": {"type": "string", "description": "Optional (default: describe)"},
         },
         "required": ["path"]},
 )
@@ -274,7 +274,7 @@ async def media_image_analyze(ctx, path: str, question: str = ""):
 
 @tool(
     "media_speak",
-    "Say something out loud on the user's laptop (text-to-speech). Returns an audio URL the dashboard plays.",
+    "Say something out loud (text-to-speech). Returns an audio URL the dashboard plays.",
     {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]},
 )
 async def media_speak(ctx, text: str):
