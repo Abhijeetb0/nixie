@@ -589,7 +589,7 @@ def _cmd_config(args):
             print(f"        - {m}")
     s = load_settings()
     print(f"\n  default provider: {s['default_provider']}")
-    print(f"  shell mode: {s['shell_mode']}}  |  auto-learn: {s['auto_reflect']}  |  tts: {s['tts']['voice']}")
+    print(f"  shell mode: {s['shell_mode']}  |  auto-learn: {s['auto_reflect']}  |  tts: {s['tts']['voice']}")
     print(f"  config files: ~/.nixie/settings.json, ~/.nixie/providers.json, .env")
 
 
