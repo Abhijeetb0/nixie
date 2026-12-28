@@ -14,10 +14,10 @@ Voice (wake word!) • Video • Screen • Browser • Files • Memory • Tel
 Nixie tumhare laptop pe chalne wala ek **multi-agent system** hai:
 
 - 🧚 **Manager** tumse baat karta hai, kaam samajhta hai, aur specialist agents ko deta hai
-- 🧭 **Planner** complex tasks ko chhote steps me todta hai aur independent steps **parallel** me chala deta hai — fast + token-safe
 - 🧑‍💻 **Coder** code likhta hai, **chala** kar dikhaata hai, debug karta hai
 - ✍️ **Writer** content likhta hai • 🕸️ **Scraper** web se data nikaalta hai (apne browser ke saath)
 - 🔍 **Researcher** multi-source research • 📊 **Analyst** data analysis + charts • 🌐 **Translator** translation
+- 🧭 **Planner** complex tasks ko chhote steps me todta hai aur independent steps **parallel** me chala deta hai — fast + token-safe
 - Manager ke paas **voice** (sunno + bolo), **video samajh**, **screen dekhne**, aur **YouTube download** ki power hai
 - **Hey Nixie** bolo — kahi se bhi wake ho jaati hai (voice wake word)
 - Sab **yaad** rakhte hain — jitna use karoge, Nixie utni tumhare hisaab se smart hoti jayegi
