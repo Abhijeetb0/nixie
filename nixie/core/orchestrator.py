@@ -7,17 +7,26 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from dataclasses import dataclass, field, replace
 
 from .agent import AgentResult, BaseAgent
 from .approvals import ApprovalManager
 from .config import get_logger
 from .eventbus import EventBus
+from .guardrails import ToolLedger
 from .llm.registry import ProviderRegistry
 from .memory.learner import Learner
 from .memory.store import Store
 
 SESSION_MAX_TURNS = 10
+
+
+def _task_timeout_s(settings: dict) -> float:
+    try:
+        return max(0.0, float((settings or {}).get("task_timeout_s", 120) or 120))
+    except (TypeError, ValueError):
+        return 120.0
 
 
 @dataclass
@@ -37,6 +46,12 @@ class RunContext:
     usage: dict = field(
         default_factory=lambda: {"prompt": 0, "completion": 0, "calls": 0, "models": {}}
     )
+    # Phase 3.5 — one anti-loop ledger shared by the whole agent tree
+    # (dataclasses.replace copies the reference, so children see the same one)
+    tool_ledger: ToolLedger = field(default_factory=ToolLedger)
+    # Phase 3.5 — whole-task wall-clock deadline (monotonic seconds);
+    # 0 = no deadline. Every agent in the tree stops looping past it.
+    deadline: float = 0.0
 
     def child(self) -> "RunContext":
         # nested_tool_calls + usage stay shared references so delegated work
@@ -159,7 +174,7 @@ class Orchestrator:
             self.learner.save_explicit(message)
             notes.append("[Nixie saved this to long-term memory ✦]")
         for a in attachments or []:
-            notes.append(f"[User attached {a['kind']} '{a['name']}']\n{a['summary']}")
+            notes.append(f"[User attached {a['kind']} '{a['name']}]\n{a['summary']}")
         if notes:
             composed = message + "\n\n" + "\n".join(notes)
         session_block = self._session_context(agent_key)
@@ -171,7 +186,24 @@ class Orchestrator:
         self.store.add_interaction(task_id, "user", "user", message[:8000])
         get_logger().info("task_start id=%s agent=%s title=%r", task_id, agent_key, message[:80])
         await self.bus.emit("task_start", task_id=task_id, agent=agent_key, title=message[:80])
-        result: AgentResult = await agent.run(composed, ctx)
+        # Phase 3.5 — the whole task tree shares one wall-clock deadline
+        # (subagents synthesize best-effort answers instead of hanging past it)
+        timeout = _task_timeout_s(settings)
+        ctx.deadline = time.monotonic() + timeout if timeout else 0.0
+        try:
+            # safety net: inner subtask deadlines normally fire first and
+            # synthesize; this only catches a truly stuck tree
+            result: AgentResult = await asyncio.wait_for(agent.run(composed, ctx), timeout=timeout + 15.0 if timeout else None)
+        except asyncio.TimeoutError:
+            result = AgentResult(
+                reply=(
+                    "I hit the task time limit before finishing — the work I managed to do "
+                    "is in the tool log. Ask me to continue with a fresh task."
+                ),
+                tool_calls=list(ctx.nested_tool_calls),
+                agent=agent.key,
+                ok=False, error="task_deadline", partial=True,
+            )
         self._remember_turn(agent_key, message, result.reply)
 
         # which binding actually answered (for the dashboard to show) — a
@@ -244,6 +276,9 @@ class Orchestrator:
             "model_answered": result.model,
             "is_fallback": result.is_fallback,
             "fallback_from": result.fallback_from,
+            "handoff_from": getattr(result, "handoff_from", ""),
+            "handoff_to": getattr(result, "handoff_to", ""),
+            "handoff_reason": getattr(result, "handoff_reason", ""),
             "source": source,
             "reply": result.reply,
             "usage": {

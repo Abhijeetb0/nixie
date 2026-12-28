@@ -219,6 +219,17 @@ DEFAULT_SETTINGS: dict = {
     "language": "en",  # dashboard language: en | hi
     "max_task_tokens": 150_000,  # per-task token budget; 0 disables the check
     "routing_mode": "auto",  # auto | direct | planned — how the manager routes complex tasks
+    # ── Phase 3.5: anti-loop guardrails & budget-aware handoff
+    "tool_caps": {  # per-subtask / per-task call caps (agent loops stop burning tokens)
+        "web_search": 4,          # per subtask
+        "web_search_task": 8,     # across a whole planned task
+        "web_scrape": 4,          # shared by web_scrape / _links / _tables
+        "browser_navigate": 3,
+        "delegate": 3,
+    },
+    "subtask_timeout_s": 45,   # wall-clock deadline per agent run (forced synthesis after)
+    "task_timeout_s": 120,     # wall-clock deadline for the whole task tree
+    "budget_handoff_threshold": 0.70,  # soft token threshold that triggers a model handoff (0 disables)
 }
 
 
