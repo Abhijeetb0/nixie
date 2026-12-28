@@ -278,6 +278,14 @@ function addFeed(e, silent = false) {
     case "task_done": icon = "✨"; text = `<b>${t("feed.done")}</b> (task #${e.task_id})`; break;
     case "memories_learned": icon = "🧠"; text = `${t("feed.learn")} ${e.count} yaad`; break;
     case "approval_requested": icon = "🛡"; text = `<b>approval</b> chahiye`; break;
+    case "budget_handoff":
+      icon = "🔄";
+      text = `<b>budget handoff</b> ${esc(e.handoff_from)} → <b>${esc(e.handoff_to)}</b> (${(e.used || 0).toLocaleString()}/${(e.limit || 0).toLocaleString()} tok)`;
+      break;
+    case "loop_guard_triggered":
+      icon = "🛑";
+      text = `<b>${esc(e.tool)}</b> ${t("feed.guard") || "loop guard"}: ${esc((e.message || "").slice(0, 70))}`;
+      break;
     case "model_fallback":
       icon = "🔀";
       text = `<b>${esc(e.agent)}</b> ${esc(e.from_provider)}/${esc(e.from_model)} → <b>${esc(e.provider)}/${esc(e.model)}</b>`;
