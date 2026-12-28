@@ -171,9 +171,13 @@ Dashboard → **Providers** → `+ Add Provider`:
 | API key | `sk-...` ya `env:MY_API_KEY` |
 | Models | `model-a, model-b` |
 
-Jo bhi OpenAI-compatible ho chalega — Groq, OpenAI, OpenRouter, Together, Mistral, DeepSeek, Fireworks, Ollama (`http://localhost:11434/v1`), LM Studio, vLLM… Builtin templates pehle se maujood hain. Phir **Agents** tab me har agent ka model badal do (ya Settings → Model routing).
+Jo bhi OpenAI-compatible ho chalega — Groq, OpenAI, OpenRouter, Together, Mistral, DeepSeek, Fireworks, Ollama (`http://localhost:11434/v1`), LM Studio, vLLM… Builtin templates pehle se maujood hain (capability tags ke saath — chat / tools / vision / stt / reasoning / fast). **⇩ Fetch** dabao to live model list `~/.nixie/cache/models.json` me cache ho jaati hai — wahi dropdowns me dikhti hain.
 
-**Key sirf tumhare laptop pe** save hoti hai (`~/.nixie/providers.json` + `.env`) — repo me kabhi commit nahi hoti, aur API se kabhi return nahi hoti.
+**Model routing** (Settings → Model routing): har agent + vision/STT/reflection binding ka apna **fallback chain** — primary fail ho to Nixie automatically next model pe switch karti hai (dashboard me 🔀 dikhta hai), aur 429/rate-limit pe provider thodi der cool-down me chala jaata hai. Har task ka **token budget** bhi set kar sakte ho (default 1,50,000) — uske baad Nixi task rok deti hai.
+
+**Key sirf tumhare laptop pe** save hoti hai (`~/.nixie/providers.json`, chmod 600 + `.env`) — repo me kabhi commit nahi hoti, aur API se kabhi return nahi hoti (sirf masked preview — `gsk_…Xf3q`).
+
+Chat me hi poochho: *"kaunsa model chal raha hai?"* ya *"coder ke liye gpt-oss-120b laga do"* — Manager khud `list_available_models` / `test_model` / `switch_agent_model` use karega (session ya permanent).
 
 ---
 
@@ -242,7 +246,7 @@ nixie/
 │   │   └── static/           # dashboard (vanilla JS, wake word included)
 │   ├── assets/icons/         # app icons — optional, generated locally (see its README)
 │   └── cli.py                # nixie command (app | start | chat | doctor…)
-├── tests/                    # pytest suite (36 tests incl. security; pip install -e ".[dev]")
+├── tests/                    # pytest suite (53 tests incl. security; pip install -e ".[dev]")
 ├── install.sh / install.bat  # installers + desktop shortcuts
 └── run.sh / run.bat          # quick start (desktop app)
 ```
