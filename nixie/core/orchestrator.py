@@ -32,10 +32,15 @@ class RunContext:
     approvals: ApprovalManager
     orchestrator: "Orchestrator"
     nested_tool_calls: list = field(default_factory=list)
+    # shared token ledger for the whole task tree — a plain dict so
+    # child() (dataclasses.replace) keeps sharing the SAME object
+    usage: dict = field(
+        default_factory=lambda: {"prompt": 0, "completion": 0, "calls": 0, "models": {}}
+    )
 
     def child(self) -> "RunContext":
-        # nested_tool_calls stays a shared reference so delegated work
-        # bubbles up to the top-level task result
+        # nested_tool_calls + usage stay shared references so delegated work
+        # bubbles up to the top-level task result / token ledger
         return replace(self, depth=self.depth + 1)
 
 
@@ -64,6 +69,24 @@ class Orchestrator:
         self.agents = agents
         # current-session memory: {agent_key: [{"role": "user"|"nixie", "text": ...}]}
         self.session: dict[str, list[dict]] = {}
+        # session-scoped model bindings set by the switch_agent_model tool
+        # (cleared when the session clears; permanent switches go to settings.json)
+        self.session_bindings: dict[str, dict] = {}
+
+    # ------------------------------------------------------- session bindings
+    def set_session_binding(self, key: str, provider: str, model: str) -> dict:
+        """Override an agent's (or a special binding's) model for the rest of
+        this session — e.g. "use gpt-oss-120b for the coder until I say so"."""
+        b = {"provider": provider, "model": model}
+        self.session_bindings[key] = b
+        return b
+
+    def _apply_session_bindings(self, settings: dict) -> None:
+        for key, b in self.session_bindings.items():
+            if key in (settings.get("bindings") or {}):
+                settings["bindings"][key] = {**(settings["bindings"].get(key) or {}), **b}
+            elif key in settings:
+                settings[key] = {**(settings.get(key) or {}), **b}
 
     # ------------------------------------------------------- session memory
     def session_turns(self, agent_key: str = "manager") -> list[dict]:
@@ -72,8 +95,10 @@ class Orchestrator:
     def clear_session(self, agent_key: str | None = None) -> None:
         if agent_key:
             self.session.pop(agent_key, None)
+            self.session_bindings.pop(agent_key, None)  # session model switch dies with the session
         else:
             self.session.clear()
+            self.session_bindings.clear()
 
     def _remember_turn(self, agent_key: str, user_text: str, reply: str) -> None:
         turns = self.session.setdefault(agent_key, [])
@@ -109,8 +134,10 @@ class Orchestrator:
             return {"ok": False, "error": f"Agent '{agent.name}' is disabled in the dashboard.", "reply": ""}
 
         task_id = self.store.create_task(message[:120], agent_key)
+        settings = load_settings()
+        self._apply_session_bindings(settings)
         ctx = RunContext(
-            task_id=task_id, depth=0, settings=load_settings(), store=self.store, bus=self.bus,
+            task_id=task_id, depth=0, settings=settings, store=self.store, bus=self.bus,
             providers=self.providers, learner=self.learner, approvals=self.approvals,
             orchestrator=self,
         )
@@ -121,7 +148,7 @@ class Orchestrator:
             self.learner.save_explicit(message)
             notes.append("[Nixie saved this to long-term memory ✦]")
         for a in attachments or []:
-            notes.append(f"[User attached {a['kind']} '{a['name']}']\n{a['summary']}")
+            notes.append(f"[User attached {a['kind']} '{a['name']}]\n{a['summary']}")
         if notes:
             composed = message + "\n\n" + "\n".join(notes)
         session_block = self._session_context(agent_key)
@@ -136,9 +163,15 @@ class Orchestrator:
         result: AgentResult = await agent.run(composed, ctx)
         self._remember_turn(agent_key, message, result.reply)
 
-        # which binding actually answered (for the dashboard to show)
+        # which binding actually answered (for the dashboard to show) — a
+        # fallback hop means result.model != the configured primary
         provider, model = agent.binding(ctx)
         provider_label = provider.label if provider else ""
+        if result.model:
+            model = result.model
+        if result.provider:
+            answering = self.providers.get(result.provider)
+            provider_label = answering.label if answering else result.provider
 
         # merge delegated (nested) tool calls so the DB and the dashboard
         # both see the full picture of who did what
@@ -161,6 +194,13 @@ class Orchestrator:
             "task_done id=%s agent=%s ok=%s partial=%s tools=%d",
             task_id, agent_key, result.ok, result.partial, len(all_calls),
         )
+        # token usage for the whole task tree (manager + specialists share ctx.usage)
+        used = ctx.usage.get("prompt", 0) + ctx.usage.get("completion", 0)
+        if used:
+            await self.bus.emit(
+                "task_usage", task_id=task_id, agent=agent_key,
+                usage={k: (dict(v) if isinstance(v, dict) else v) for k, v in ctx.usage.items()},
+            )
 
         # ---- learning reflection (fire & forget)
         if ctx.settings.get("auto_reflect", True) and (result.tool_calls or len(message) > 60):
@@ -190,8 +230,17 @@ class Orchestrator:
             "agent_name": agent.name,
             "provider": provider_label,
             "model": model or "",
+            "model_answered": result.model,
+            "is_fallback": result.is_fallback,
+            "fallback_from": result.fallback_from,
             "source": source,
             "reply": result.reply,
+            "usage": {
+                "prompt": ctx.usage.get("prompt", 0),
+                "completion": ctx.usage.get("completion", 0),
+                "calls": ctx.usage.get("calls", 0),
+                "models": dict(ctx.usage.get("models", {})),
+            },
             "tool_calls": [
                 {
                     "tool": t["tool"],
